@@ -1,0 +1,187 @@
+{
+  "len": 8,
+  "args": {
+    "len": 8,
+    "k": 12,
+    "rounds": 4,
+    "episodes": 1000,
+    "eval": 1000,
+    "bc_episodes": 1000,
+    "lr": 0.001,
+    "clip": 0.2,
+    "entropy": 0.01,
+    "epochs": 4,
+    "workers": 4,
+    "seed": 31,
+    "bc_epochs": 60,
+    "device": "mps"
+  },
+  "device": "mps",
+  "split": "equivalence-class-disjoint",
+  "dict_hash": "278bfd1461f1a662",
+  "validation_games": 1000,
+  "baseline": {
+    "strategy": "expected",
+    "games": 1000,
+    "avg": 2.96,
+    "worst": 5,
+    "fails": 0,
+    "hist": [
+      0,
+      0,
+      125,
+      792,
+      81,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ms_per_game": 10.721620000123977
+  },
+  "bc": {
+    "decisions": 1658,
+    "loss": 2.3468871116638184,
+    "bench": {
+      "strategy": "policy",
+      "games": 1000,
+      "avg": 2.991,
+      "worst": 5,
+      "fails": 0,
+      "hist": [
+        0,
+        0,
+        128,
+        756,
+        113,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "ms_per_game": 11.32187400007248
+    }
+  },
+  "rounds": [
+    {
+      "episodes": 1000,
+      "decisions": 1680,
+      "sample_avg": 3.004,
+      "bench": {
+        "strategy": "policy",
+        "games": 1000,
+        "avg": 2.985,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          123,
+          772,
+          102,
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 10.817930999994278
+      },
+      "saved": true
+    },
+    {
+      "episodes": 1000,
+      "decisions": 1670,
+      "sample_avg": 2.967,
+      "bench": {
+        "strategy": "policy",
+        "games": 1000,
+        "avg": 2.978,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          123,
+          779,
+          95,
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 10.995092000007629
+      },
+      "saved": true
+    },
+    {
+      "episodes": 1000,
+      "decisions": 1671,
+      "sample_avg": 3.003,
+      "bench": {
+        "strategy": "policy",
+        "games": 1000,
+        "avg": 2.978,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          121,
+          783,
+          93,
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 10.885420000314712
+      },
+      "saved": false
+    },
+    {
+      "episodes": 1000,
+      "decisions": 1655,
+      "sample_avg": 2.992,
+      "bench": {
+        "strategy": "policy",
+        "games": 1000,
+        "avg": 2.973,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          116,
+          797,
+          85,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 11.035493999242783
+      },
+      "saved": true
+    }
+  ],
+  "best_avg": 2.973,
+  "improved_over_baseline": false
+}

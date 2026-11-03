@@ -1,0 +1,147 @@
+{
+  "source_fingerprint": "8c12cc059374f915ccdb8fdfc5e76ec285eb38a7cfe8ea70d331b4aac1198ab8",
+  "preset": "balanced",
+  "state": "interrupted",
+  "stages": [
+    {
+      "key": "fit_f-8",
+      "command": [
+        "/private/tmp/nerdle-python-env/bin/python",
+        "-u",
+        "-m",
+        "nerdle_ml.fit_f",
+        "--len",
+        "8",
+        "--workers",
+        "4",
+        "--games",
+        "2000",
+        "--eval",
+        "1000",
+        "--rounds",
+        "2"
+      ],
+      "exit_code": 0
+    },
+    {
+      "key": "value_iter-8",
+      "command": [
+        "/private/tmp/nerdle-python-env/bin/python",
+        "-u",
+        "-m",
+        "nerdle_ml.value_iter",
+        "--len",
+        "8",
+        "--workers",
+        "4",
+        "--games",
+        "2000",
+        "--eval",
+        "1000",
+        "--iters",
+        "3",
+        "--epochs",
+        "40",
+        "--device",
+        "mps"
+      ],
+      "exit_code": 0
+    },
+    {
+      "key": "ppo-8",
+      "command": [
+        "/private/tmp/nerdle-python-env/bin/python",
+        "-u",
+        "-m",
+        "nerdle_ml.ppo",
+        "--len",
+        "8",
+        "--workers",
+        "4",
+        "--episodes",
+        "1000",
+        "--eval",
+        "1000",
+        "--rounds",
+        "4",
+        "--bc-episodes",
+        "1000",
+        "--bc-epochs",
+        "60",
+        "--device",
+        "mps"
+      ],
+      "exit_code": 0
+    },
+    {
+      "key": "neural-8",
+      "command": [
+        "/private/tmp/nerdle-python-env/bin/python",
+        "-u",
+        "-m",
+        "nerdle_ml.neural",
+        "--len",
+        "8",
+        "--workers",
+        "4",
+        "--games",
+        "4000",
+        "--epochs",
+        "8",
+        "--eval",
+        "80",
+        "--beam",
+        "16",
+        "--device",
+        "mps"
+      ],
+      "exit_code": 0
+    },
+    {
+      "key": "fit_f-10",
+      "command": [
+        "/private/tmp/nerdle-python-env/bin/python",
+        "-u",
+        "-m",
+        "nerdle_ml.fit_f",
+        "--len",
+        "10",
+        "--workers",
+        "4",
+        "--games",
+        "2000",
+        "--eval",
+        "1000",
+        "--rounds",
+        "2"
+      ],
+      "exit_code": 0
+    },
+    {
+      "key": "value_iter-10",
+      "command": [
+        "/private/tmp/nerdle-python-env/bin/python",
+        "-u",
+        "-m",
+        "nerdle_ml.value_iter",
+        "--len",
+        "10",
+        "--workers",
+        "4",
+        "--games",
+        "2000",
+        "--eval",
+        "1000",
+        "--iters",
+        "3",
+        "--epochs",
+        "40",
+        "--device",
+        "mps"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "current": "ppo-10",
+  "stop_reason": "User requested no further full-scale testing or sustained heavy workloads; remaining long training was stopped."
+}

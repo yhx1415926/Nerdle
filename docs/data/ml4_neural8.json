@@ -1,0 +1,75 @@
+{
+  "len": 8,
+  "args": {
+    "len": 8,
+    "games": 4000,
+    "epochs": 8,
+    "eval": 80,
+    "beam": 16,
+    "rl_rounds": 0,
+    "rl_games": 256,
+    "workers": 4,
+    "seed": 41,
+    "device": "mps"
+  },
+  "device": "mps",
+  "split": "equivalence-class-disjoint",
+  "dict_hash": "278bfd1461f1a662",
+  "validation_games": 80,
+  "epochs": [
+    {
+      "loss": 1.7418749809524918,
+      "exact_match": 0.26820886765568686
+    },
+    {
+      "loss": 1.113176054271506,
+      "exact_match": 0.33526108456960857
+    },
+    {
+      "loss": 0.8929919908326686,
+      "exact_match": 0.3368535747213142
+    },
+    {
+      "loss": 0.8180205492419396,
+      "exact_match": 0.33836224960187744
+    },
+    {
+      "loss": 0.7675824295534251,
+      "exact_match": 0.33785935797502303
+    },
+    {
+      "loss": 0.7288374156746478,
+      "exact_match": 0.3399547397535831
+    },
+    {
+      "loss": 0.6911810154077963,
+      "exact_match": 0.34070907719386473
+    },
+    {
+      "loss": 0.6547898931481714,
+      "exact_match": 0.344313133852988
+    }
+  ],
+  "rl": [],
+  "imitation_eval": {
+    "games": 80,
+    "solve_rate_6": 0.0875,
+    "avg_capped_7": 6.6375,
+    "avg_solved": 2.857142857142857,
+    "fails_6": 73,
+    "unsolved_10": 73,
+    "hist": [
+      0,
+      1,
+      6,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      73
+    ]
+  }
+}

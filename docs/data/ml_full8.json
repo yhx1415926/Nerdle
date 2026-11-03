@@ -1,0 +1,10 @@
+{
+  "len": 8,
+  "games": 17723,
+  "seed": 2026,
+  "commutative": 1,
+  "results": [
+    {"strategy": "value", "title": "ML-2 价值网络", "avg": 2.963663, "worst": 6, "fails": 0, "ms_per_game": 0.4224, "ms_per_move": 0.1425, "book": true, "hist": [0,1,2312,13768,1615,26,1,0,0,0,0,0]},
+    {"strategy": "policy", "title": "ML-3 策略网络", "avg": 2.963663, "worst": 6, "fails": 0, "ms_per_game": 0.4343, "ms_per_move": 0.1466, "book": true, "hist": [0,1,2312,13768,1615,26,1,0,0,0,0,0]}
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "len": 10,
+  "args": {
+    "len": 10,
+    "iters": 3,
+    "games": 2000,
+    "eval": 1000,
+    "epsilon": 0.15,
+    "epochs": 40,
+    "lr": 0.002,
+    "hidden": "64,64",
+    "keep": 3,
+    "book_moves": false,
+    "workers": 4,
+    "seed": 23,
+    "device": "mps"
+  },
+  "device": "mps",
+  "split": "equivalence-class-disjoint",
+  "dict_hash": "31873eabac16f24a",
+  "validation_games": 1000,
+  "baseline": {
+    "strategy": "expected",
+    "games": 1000,
+    "avg": 3.341,
+    "worst": 5,
+    "fails": 0,
+    "hist": [
+      0,
+      0,
+      19,
+      630,
+      342,
+      9,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ms_per_game": 95.04936300063133
+  },
+  "iterations": [
+    {
+      "games": 2000,
+      "states": 4656,
+      "train_mse": 0.2323586791753769,
+      "val_mse": 0.24098914861679077,
+      "selfplay_avg": 3.354,
+      "bench": {
+        "strategy": "value",
+        "games": 1000,
+        "avg": 3.346,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          19,
+          620,
+          357,
+          4,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 95.69133899974823
+      },
+      "saved": true
+    },
+    {
+      "games": 2000,
+      "states": 9320,
+      "train_mse": 0.2323920726776123,
+      "val_mse": 0.2518518269062042,
+      "selfplay_avg": 3.359,
+      "bench": {
+        "strategy": "value",
+        "games": 1000,
+        "avg": 3.324,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          15,
+          656,
+          319,
+          10,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 144.61241899991035
+      },
+      "saved": true
+    },
+    {
+      "games": 2000,
+      "states": 13987,
+      "train_mse": 0.2283071130514145,
+      "val_mse": 0.2610538601875305,
+      "selfplay_avg": 3.34,
+      "bench": {
+        "strategy": "value",
+        "games": 1000,
+        "avg": 3.315,
+        "worst": 5,
+        "fails": 0,
+        "hist": [
+          0,
+          0,
+          20,
+          650,
+          325,
+          5,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ms_per_game": 142.59598900055886
+      },
+      "saved": true
+    }
+  ],
+  "best_avg": 3.315,
+  "improved_over_baseline": true
+}

@@ -1,0 +1,83 @@
+{
+  "len": 8,
+  "population": "reserved-test-classes",
+  "seed": 2026,
+  "dict_hash": "278bfd1461f1a662",
+  "curve_results": [
+    {
+      "strategy": "expected",
+      "games": 1000,
+      "avg": 2.954,
+      "worst": 5,
+      "fails": 0,
+      "hist": [
+        0,
+        0,
+        129,
+        791,
+        77,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "ms_per_game": 14.097082000732422,
+      "curve": "default"
+    },
+    {
+      "strategy": "expected",
+      "games": 1000,
+      "avg": 2.954,
+      "worst": 5,
+      "fails": 0,
+      "hist": [
+        0,
+        0,
+        129,
+        791,
+        77,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "ms_per_game": 14.419537999868393,
+      "curve": "learned"
+    }
+  ],
+  "artifacts": {
+    "book8.bin": "3c8f2600b7739c3698059e3aaf5cc47ee9dcdf746638b14c4be3337903f4d6fb",
+    "curve8.learned.txt": "f73fc5f40ffacf15b016814e2e297cc5a9479446a94b95781e862fc0b26c72bf",
+    "policy8.bin": "2dc5c26f6e07528f244f725774e76bc85b93beb93a32113bdf30b5807597d920",
+    "value8.bin": "536337d9595b9a3644a7fb6d8d3fa87ef61cffc96071f777e31f1c1f249bf122",
+    "neural8.pt": "2950b6578c3d18611eeb3b249be8ba6ff8ddf7475939bac3c6ba1e90c250297d"
+  },
+  "neural": {
+    "games": 80,
+    "solve_rate_6": 0.0875,
+    "avg_capped_7": 6.625,
+    "fails_6": 73,
+    "unsolved_10": 73,
+    "hist": [
+      0,
+      3,
+      3,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      73
+    ],
+    "wall_s": 7.608889583032578,
+    "device": "mps"
+  }
+}
