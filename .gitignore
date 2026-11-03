@@ -17,3 +17,8 @@ manim/out/
 ._*
 replay-*.json
 screenshots/
+dist/
+
+reports/verification/
+
+reports/ml/
