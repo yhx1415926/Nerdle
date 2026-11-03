@@ -1,0 +1,801 @@
+/* 求解器：E1–E8 与 ML-2/ML-3 策略、残局精确解、开局库接入。 */
+#include "nb_internal.h"
+
+#define CAND_GUESS_LIMIT 20000u /* 候选不超过此数时全部加入猜测池 */
+#define CAND_GUESS_SAMPLE 4096u /* 否则随机抽这么多候选加入 */
+#define SMALL_POOL 512u         /* 前瞻 / 残局使用的小探测池 */
+#define EXACT_PROBES 8u
+#define CURVE_TAB 4096u
+#define EXACT_MAX_DEPTH 5
+#define MEMO_BITS 15
+
+typedef struct {
+    uint64_t key;
+    uint32_t n, guess;
+    double val;
+} memo_e;
+
+struct nb_solver {
+    const nb_dict *d;
+    nb_strategy strat;
+    nb_solver_opts o;
+    int len, nth;
+    uint32_t *cands, n;
+    uint8_t *incand; /* 题库大小的标记：是否仍是候选 */
+    uint8_t *mark;   /* 构造猜测池去重用 */
+    int rows;
+    uint32_t gid[NB_MAX_ROWS];
+    nb_fb gfb[NB_MAX_ROWS];
+    int off_book;
+    uint32_t *pool, pool_n; /* NULL 表示整个题库 */
+    uint64_t rng;
+    nb_curve curve;
+    float ftab[CURVE_TAB + 1];
+    uint32_t **thist, **ttouch;
+    uint32_t root;
+    int root_valid;
+    uint32_t *gbuf;
+    nb_suggestion *sbuf;
+    size_t gcap;
+    uint32_t *abuf;
+    size_t acap;
+    memo_e *memo;
+};
+
+/* 内部接口（book.c / bench.c 使用） */
+void nb_solver_set_root(nb_solver *s, uint32_t root);
+void nb_solver_load_state(nb_solver *s, const uint32_t *gid, const nb_fb *fb, int rows, const uint32_t *cands,
+                          uint32_t n);
+uint32_t nb_book_probes(const nb_book *b, const uint32_t **probes);
+
+void nb_solver_opts_default(nb_solver_opts *o, int len) {
+    memset(o, 0, sizeof(*o));
+    o->threads = 0;
+    o->commutative = 1;
+    o->max_rows = NB_DEFAULT_ROWS;
+    o->seed = 0x5EED2026ULL;
+    o->pool_size = len >= 9 ? 3000 : 0;
+    o->sample_size = len >= 9 ? 20000 : 0;
+    o->refine_top = 64;
+    o->lookahead_k = 8;
+    o->endgame = 12;
+    o->top_k = 16;
+    o->book_moves = 1;
+}
+
+static float f_of(const nb_solver *s, uint32_t h) {
+    return h <= CURVE_TAB ? s->ftab[h] : nb_curve_eval(&s->curve, (double)h);
+}
+
+static void reserve_guesses(nb_solver *s, size_t m) {
+    if (m <= s->gcap) return;
+    s->gcap = m + m / 2 + 64;
+    s->gbuf = (uint32_t *)nb_xrealloc(s->gbuf, s->gcap * sizeof(uint32_t));
+    s->sbuf = (nb_suggestion *)nb_xrealloc(s->sbuf, s->gcap * sizeof(nb_suggestion));
+}
+
+nb_solver *nb_solver_new(const nb_dict *d, nb_strategy strat, const nb_solver_opts *o) {
+    nb_solver *s = (nb_solver *)nb_xcalloc(1, sizeof(nb_solver));
+    s->d = d;
+    s->strat = strat;
+    if (o) s->o = *o;
+    else nb_solver_opts_default(&s->o, d->len);
+    s->len = d->len;
+    s->nth = nb_resolve_threads(s->o.threads);
+    s->cands = (uint32_t *)nb_xmalloc((size_t)(d->n ? d->n : 1) * sizeof(uint32_t));
+    s->incand = (uint8_t *)nb_xmalloc(d->n ? d->n : 1);
+    s->mark = (uint8_t *)nb_xcalloc(d->n ? d->n : 1, 1);
+    if (s->o.curve) s->curve = *s->o.curve;
+    else nb_curve_default(&s->curve);
+    for (uint32_t h = 0; h <= CURVE_TAB; h++) s->ftab[h] = nb_curve_eval(&s->curve, (double)(h ? h : 1));
+    s->thist = (uint32_t **)nb_xcalloc((size_t)s->nth, sizeof(uint32_t *));
+    s->ttouch = (uint32_t **)nb_xcalloc((size_t)s->nth, sizeof(uint32_t *));
+    for (int t = 0; t < s->nth; t++) {
+        s->thist[t] = (uint32_t *)nb_xcalloc((size_t)nb_pow3(s->len), sizeof(uint32_t));
+        s->ttouch[t] = (uint32_t *)nb_xmalloc((size_t)nb_pow3(s->len) * sizeof(uint32_t));
+    }
+    s->memo = (memo_e *)nb_xcalloc((size_t)1 << MEMO_BITS, sizeof(memo_e));
+
+    /* 探测猜测池：开局库附带的优质探测，或按种子随机抽取 */
+    uint32_t want = s->o.pool_size;
+    const uint32_t *bp = NULL;
+    uint32_t bn = s->o.book ? nb_book_probes(s->o.book, &bp) : 0;
+    if (want > 0 && want < d->n) {
+        if (bn > 0) {
+            s->pool_n = bn < want ? bn : want;
+            s->pool = (uint32_t *)nb_xmalloc(s->pool_n * sizeof(uint32_t));
+            memcpy(s->pool, bp, s->pool_n * sizeof(uint32_t));
+        } else {
+            uint32_t *idx = (uint32_t *)nb_xmalloc((size_t)d->n * sizeof(uint32_t));
+            for (uint32_t i = 0; i < d->n; i++) idx[i] = i;
+            uint64_t r = s->o.seed ^ 0xB00C5EEDULL;
+            for (uint32_t i = 0; i < want; i++) {
+                uint32_t j = i + nb_rand_below(&r, d->n - i);
+                uint32_t t = idx[i];
+                idx[i] = idx[j];
+                idx[j] = t;
+            }
+            s->pool_n = want;
+            s->pool = (uint32_t *)nb_xrealloc(idx, want * sizeof(uint32_t));
+        }
+    }
+    nb_solver_seed(s, s->o.seed);
+    nb_solver_reset(s);
+    return s;
+}
+
+void nb_solver_free(nb_solver *s) {
+    if (!s) return;
+    for (int t = 0; t < s->nth; t++) {
+        free(s->thist[t]);
+        free(s->ttouch[t]);
+    }
+    free(s->thist);
+    free(s->ttouch);
+    free(s->cands);
+    free(s->incand);
+    free(s->mark);
+    free(s->pool);
+    free(s->gbuf);
+    free(s->sbuf);
+    free(s->abuf);
+    free(s->memo);
+    free(s);
+}
+
+void nb_solver_seed(nb_solver *s, uint64_t seed) {
+    s->rng = seed ^ 0xA5A5A5A55A5A5A5AULL;
+    nb_splitmix64(&s->rng);
+}
+
+void nb_solver_reset(nb_solver *s) {
+    s->n = s->d->n;
+    for (uint32_t i = 0; i < s->n; i++) s->cands[i] = i;
+    memset(s->incand, 1, s->d->n ? s->d->n : 1);
+    s->rows = 0;
+    s->off_book = 0;
+}
+
+void nb_solver_set_root(nb_solver *s, uint32_t root) {
+    s->root = root;
+    s->root_valid = 1;
+}
+
+void nb_solver_load_state(nb_solver *s, const uint32_t *gid, const nb_fb *fb, int rows, const uint32_t *cands,
+                          uint32_t n) {
+    for (uint32_t k = 0; k < s->n; k++) s->incand[s->cands[k]] = 0;
+    memcpy(s->cands, cands, (size_t)n * sizeof(uint32_t));
+    s->n = n;
+    for (uint32_t k = 0; k < n; k++) s->incand[cands[k]] = 1;
+    s->rows = rows < NB_MAX_ROWS ? rows : NB_MAX_ROWS;
+    for (int r = 0; r < s->rows; r++) {
+        s->gid[r] = gid[r];
+        s->gfb[r] = fb[r];
+    }
+    s->off_book = 0;
+}
+
+nb_strategy nb_solver_strategy(const nb_solver *s) { return s->strat; }
+int nb_solver_rows(const nb_solver *s) { return s->rows; }
+uint32_t nb_solver_candidates(const nb_solver *s, const uint32_t **ids) {
+    if (ids) *ids = s->cands;
+    return s->n;
+}
+
+static uint32_t apply_common(nb_solver *s, const uint8_t *g, uint32_t gclass, nb_fb fb) {
+    const nb_dict *d = s->d;
+    nb_fb win = nb_fb_win(s->len);
+    uint32_t m = 0;
+    for (uint32_t k = 0; k < s->n; k++) {
+        uint32_t a = s->cands[k];
+        int same = s->o.commutative && gclass != NB_NONE && d->cls[a] == gclass;
+        int keep = fb == win ? (same || nb_fb_calc(g, nb_dsyms(d, a), s->len) == win)
+                             : (!same && nb_fb_calc(g, nb_dsyms(d, a), s->len) == fb);
+        if (keep) s->cands[m++] = a;
+        else s->incand[a] = 0;
+    }
+    s->n = m;
+    return m;
+}
+
+uint32_t nb_solver_apply(nb_solver *s, uint32_t guess, nb_fb fb) {
+    if (guess >= s->d->n) return s->n;
+    if (s->rows < NB_MAX_ROWS) {
+        s->gid[s->rows] = guess;
+        s->gfb[s->rows] = fb;
+    }
+    s->rows++;
+    return apply_common(s, nb_dsyms(s->d, guess), s->d->cls[guess], fb);
+}
+
+uint32_t nb_solver_apply_syms(nb_solver *s, const uint8_t *guess, nb_fb fb) {
+    int64_t k = nb_dict_find(s->d, guess);
+    if (k >= 0) return nb_solver_apply(s, (uint32_t)k, fb);
+    s->off_book = 1;
+    s->rows++;
+    return apply_common(s, guess, nb_class_of_syms(s->d, guess), fb);
+}
+
+/* ---------------------------------------------------------------- 统计内核 */
+
+typedef struct {
+    nb_solver *s;
+    const uint32_t *guesses;
+    const uint32_t *ans;
+    uint32_t na;
+    nb_suggestion *out;
+} score_job;
+
+static void score_range(void *ctx, uint32_t b, uint32_t e, int tid) {
+    score_job *j = (score_job *)ctx;
+    nb_solver *s = j->s;
+    const nb_dict *d = s->d;
+    int len = s->len;
+    uint32_t *hist = s->thist[tid], *touch = s->ttouch[tid];
+    nb_fb win = nb_fb_win(len);
+    double n = (double)j->na, log2n = log2(n);
+    for (uint32_t gi = b; gi < e; gi++) {
+        uint32_t g = j->guesses[gi];
+        const uint8_t *gs = nb_dsyms(d, g);
+        uint32_t gc = s->o.commutative ? d->cls[g] : NB_NONE;
+        uint32_t t = 0;
+        for (uint32_t k = 0; k < j->na; k++) {
+            uint32_t a = j->ans[k];
+            nb_fb c = (gc != NB_NONE && d->cls[a] == gc) ? win : nb_fb_calc(gs, nb_dsyms(d, a), len);
+            if (hist[c]++ == 0) touch[t++] = c;
+        }
+        nb_suggestion *o = &j->out[gi];
+        memset(&o->stats, 0, sizeof(o->stats));
+        double slog = 0, rest = 0, eg = 0;
+        uint32_t mx = 0;
+        for (uint32_t q = 0; q < t; q++) {
+            uint32_t c = touch[q], h = hist[c];
+            hist[c] = 0;
+            slog += (double)h * log2((double)h);
+            if (h > mx) mx = h;
+            if (c == win) o->stats.p_win = h / n;
+            else {
+                rest += (double)h * h;
+                eg += (double)h * f_of(s, h);
+            }
+        }
+        o->guess = g;
+        o->is_candidate = s->incand[g];
+        o->stats.entropy = log2n - slog / n;
+        if (o->stats.entropy < 0) o->stats.entropy = 0;
+        o->stats.expected_rest = rest / n;
+        o->stats.expected_guesses = 1 + eg / n;
+        o->stats.max_bucket = mx;
+        o->stats.buckets = t;
+    }
+}
+
+static void score_guesses(nb_solver *s, const uint32_t *guesses, uint32_t ng, const uint32_t *ans, uint32_t na,
+                          nb_suggestion *out, int threads) {
+    score_job j = {s, guesses, ans, na, out};
+    uint32_t chunk = na ? 200000u / na : 256u;
+    if (chunk < 1) chunk = 1;
+    if (chunk > 256) chunk = 256;
+    if ((uint64_t)ng * na < 50000u) threads = 1;
+    nb_parallel_for(threads < s->nth ? threads : s->nth, ng, chunk, score_range, &j);
+}
+
+static double crit(nb_strategy st, const nb_suggestion *x) {
+    switch (st) {
+    case NB_STRAT_ENTROPY:
+    case NB_STRAT_ENTROPY_HARD: return x->stats.entropy + (x->is_candidate ? 1e-6 : 0);
+    case NB_STRAT_MINIMAX:
+        return -(double)x->stats.max_bucket + 1e-4 * x->stats.entropy + (x->is_candidate ? 1e-7 : 0);
+    default: return -x->stats.expected_guesses + (x->is_candidate ? 1e-9 : 0);
+    }
+}
+
+static int cmp_sugg(const void *a, const void *b) {
+    const nb_suggestion *x = (const nb_suggestion *)a, *y = (const nb_suggestion *)b;
+    if (x->score != y->score) return x->score > y->score ? -1 : 1;
+    return x->guess < y->guess ? -1 : x->guess > y->guess;
+}
+
+static uint32_t build_guess_set(nb_solver *s, int cands_only, uint64_t *rng) {
+    const nb_dict *d = s->d;
+    size_t cap = (s->n < CAND_GUESS_LIMIT ? s->n : CAND_GUESS_SAMPLE) + (cands_only ? 0 : (s->pool ? s->pool_n : d->n));
+    reserve_guesses(s, cap);
+    uint32_t m = 0;
+    if (s->n <= CAND_GUESS_LIMIT) {
+        for (uint32_t k = 0; k < s->n; k++) {
+            s->gbuf[m++] = s->cands[k];
+            s->mark[s->cands[k]] = 1;
+        }
+    } else {
+        for (uint32_t k = 0; k < CAND_GUESS_SAMPLE; k++) {
+            uint32_t a = s->cands[nb_rand_below(rng, s->n)];
+            if (s->mark[a]) continue;
+            s->mark[a] = 1;
+            s->gbuf[m++] = a;
+        }
+    }
+    if (!cands_only) {
+        if (s->pool) {
+            for (uint32_t k = 0; k < s->pool_n; k++)
+                if (!s->mark[s->pool[k]]) {
+                    s->mark[s->pool[k]] = 1;
+                    s->gbuf[m++] = s->pool[k];
+                }
+        } else {
+            for (uint32_t i = 0; i < d->n; i++)
+                if (!s->mark[i]) s->gbuf[m++] = i;
+        }
+    }
+    for (uint32_t k = 0; k < m; k++) s->mark[s->gbuf[k]] = 0;
+    return m;
+}
+
+static const uint32_t *answer_set(nb_solver *s, uint32_t *na, uint64_t *rng) {
+    uint32_t want = s->o.sample_size;
+    if (!want || s->n <= want) {
+        *na = s->n;
+        return s->cands;
+    }
+    if (s->acap < s->n) {
+        s->acap = s->n;
+        s->abuf = (uint32_t *)nb_xrealloc(s->abuf, s->acap * sizeof(uint32_t));
+    }
+    memcpy(s->abuf, s->cands, (size_t)s->n * sizeof(uint32_t));
+    for (uint32_t i = 0; i < want; i++) {
+        uint32_t j = i + nb_rand_below(rng, s->n - i);
+        uint32_t t = s->abuf[i];
+        s->abuf[i] = s->abuf[j];
+        s->abuf[j] = t;
+    }
+    *na = want;
+    return s->abuf;
+}
+
+/* 计算猜测池统计并按 st 的准则降序排好，结果在 s->sbuf[0..m)。 */
+static uint32_t rank_guesses(nb_solver *s, nb_strategy st, int cands_only, uint64_t *rng) {
+    uint32_t m = build_guess_set(s, cands_only, rng);
+    uint32_t na;
+    const uint32_t *ans = answer_set(s, &na, rng);
+    score_guesses(s, s->gbuf, m, ans, na, s->sbuf, s->nth);
+    for (uint32_t i = 0; i < m; i++) s->sbuf[i].score = crit(st, &s->sbuf[i]);
+    qsort(s->sbuf, m, sizeof(nb_suggestion), cmp_sugg);
+    if (na < s->n) {
+        uint32_t top = s->o.refine_top ? s->o.refine_top : 64;
+        if (top > m) top = m;
+        uint32_t *ids = (uint32_t *)nb_xmalloc((size_t)top * sizeof(uint32_t));
+        for (uint32_t i = 0; i < top; i++) ids[i] = s->sbuf[i].guess;
+        score_guesses(s, ids, top, s->cands, s->n, s->sbuf, s->nth);
+        free(ids);
+        for (uint32_t i = 0; i < top; i++) s->sbuf[i].score = crit(st, &s->sbuf[i]);
+        qsort(s->sbuf, top, sizeof(nb_suggestion), cmp_sugg);
+        m = top; /* 只保留精确统计过的部分，避免与抽样估计混排 */
+    }
+    return m;
+}
+
+/* ---------------------------------------------------------------- 分桶（物化） */
+
+typedef struct {
+    uint32_t *list;  /* 按桶分组的候选 */
+    uint32_t *start; /* nb+1 */
+    nb_fb *code;     /* nb */
+    uint32_t nb;
+} buckets_t;
+
+static void buckets_free(buckets_t *B) {
+    free(B->list);
+    free(B->start);
+    free(B->code);
+}
+
+static void make_buckets(nb_solver *s, uint32_t g, const uint32_t *S, uint32_t n, buckets_t *B) {
+    const nb_dict *d = s->d;
+    nb_fb win = nb_fb_win(s->len);
+    uint32_t gc = s->o.commutative ? d->cls[g] : NB_NONE;
+    const uint8_t *gs = nb_dsyms(d, g);
+    nb_fb *codes = (nb_fb *)nb_xmalloc((size_t)(n ? n : 1) * sizeof(nb_fb));
+    uint32_t *hist = s->thist[0], *touch = s->ttouch[0];
+    uint32_t t = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t a = S[k];
+        nb_fb c = (gc != NB_NONE && d->cls[a] == gc) ? win : nb_fb_calc(gs, nb_dsyms(d, a), s->len);
+        codes[k] = c;
+        if (hist[c]++ == 0) touch[t++] = c;
+    }
+    B->nb = t;
+    B->start = (uint32_t *)nb_xmalloc(((size_t)t + 1) * sizeof(uint32_t));
+    B->code = (nb_fb *)nb_xmalloc((size_t)(t ? t : 1) * sizeof(nb_fb));
+    B->list = (uint32_t *)nb_xmalloc((size_t)(n ? n : 1) * sizeof(uint32_t));
+    uint32_t off = 0;
+    for (uint32_t q = 0; q < t; q++) {
+        uint32_t c = touch[q], h = hist[c];
+        B->code[q] = (nb_fb)c;
+        B->start[q] = off;
+        hist[c] = off; /* 暂存写入位置 */
+        off += h;
+    }
+    B->start[t] = off;
+    for (uint32_t k = 0; k < n; k++) B->list[hist[codes[k]]++] = S[k];
+    for (uint32_t q = 0; q < t; q++) hist[B->code[q]] = 0;
+    free(codes);
+}
+
+/* 在集合 S 内，用小探测池 ∪ S 作为猜测，返回最佳 E4 期望步数（含下一次猜测）。 */
+static double best_expected_in(nb_solver *s, const uint32_t *S, uint32_t n, uint32_t *best_guess) {
+    if (n == 1) {
+        if (best_guess) *best_guess = S[0];
+        return 1;
+    }
+    if (n == 2) {
+        if (best_guess) *best_guess = S[0];
+        return 1.5;
+    }
+    uint32_t np = s->pool ? (s->pool_n < SMALL_POOL ? s->pool_n : SMALL_POOL) : 0;
+    uint32_t m = 0;
+    uint32_t *gl = (uint32_t *)nb_xmalloc(((size_t)n + np) * sizeof(uint32_t));
+    for (uint32_t k = 0; k < n; k++) {
+        gl[m++] = S[k];
+        s->mark[S[k]] = 1;
+    }
+    for (uint32_t k = 0; k < np; k++)
+        if (!s->mark[s->pool[k]]) gl[m++] = s->pool[k];
+    for (uint32_t k = 0; k < n; k++) s->mark[S[k]] = 0;
+    nb_suggestion *st = (nb_suggestion *)nb_xmalloc((size_t)m * sizeof(nb_suggestion));
+    /* 子集内“是否候选”按 S 判断 */
+    uint8_t *saved = (uint8_t *)nb_xmalloc(m);
+    for (uint32_t k = 0; k < m; k++) saved[k] = s->incand[gl[k]];
+    for (uint32_t k = 0; k < m; k++) s->incand[gl[k]] = k < n;
+    score_guesses(s, gl, m, S, n, st, s->nth);
+    for (uint32_t k = 0; k < m; k++) s->incand[gl[k]] = saved[k];
+    double best = 1e30;
+    uint32_t bg = S[0];
+    for (uint32_t k = 0; k < m; k++) {
+        double v = st[k].stats.expected_guesses - (k < n ? 1e-9 : 0);
+        if (v < best) {
+            best = v;
+            bg = gl[k];
+        }
+    }
+    free(saved);
+    free(st);
+    free(gl);
+    if (best_guess) *best_guess = bg;
+    return best;
+}
+
+/* E5：两步前瞻的期望步数（含本次）。 */
+static double two_step(nb_solver *s, uint32_t g) {
+    buckets_t B;
+    make_buckets(s, g, s->cands, s->n, &B);
+    nb_fb win = nb_fb_win(s->len);
+    double total = 1;
+    for (uint32_t q = 0; q < B.nb; q++) {
+        if (B.code[q] == win) continue;
+        uint32_t sz = B.start[q + 1] - B.start[q];
+        total += (double)sz / s->n * best_expected_in(s, B.list + B.start[q], sz, NULL);
+    }
+    buckets_free(&B);
+    return total;
+}
+
+/* ML-2：用价值网络估计每个桶还需几步。没有模型时退化为 f 曲线（即 E4）。 */
+static double value_of_set(nb_solver *s, const uint32_t *S, uint32_t n, int rows) {
+    if (n == 1) return 1;
+    if (n == 2) return 1.5;
+    if (!s->o.value) return f_of(s, n);
+    float x[NB_FEATURES];
+    nb_features(s->d, S, n, rows, x);
+    double v = nb_mlp_eval(s->o.value, x);
+    double lb = 2.0 - 1.0 / n;
+    return v < lb ? lb : v;
+}
+
+static double value_total(nb_solver *s, uint32_t g) {
+    buckets_t B;
+    make_buckets(s, g, s->cands, s->n, &B);
+    nb_fb win = nb_fb_win(s->len);
+    double total = 1;
+    for (uint32_t q = 0; q < B.nb; q++) {
+        if (B.code[q] == win) continue;
+        uint32_t sz = B.start[q + 1] - B.start[q];
+        total += (double)sz / s->n * value_of_set(s, B.list + B.start[q], sz, s->rows + 1);
+    }
+    buckets_free(&B);
+    return total;
+}
+
+int nb_action_features(nb_solver *s, uint32_t g, float *out) {
+    memset(out, 0, NB_ACTION_FEATURES * sizeof(float));
+    if (s->n == 0 || g >= s->d->n) return NB_ACTION_FEATURES;
+    nb_suggestion x;
+    score_guesses(s, &g, 1, s->cands, s->n, &x, 1);
+    double n = s->n, ln = log2(n);
+    out[0] = (float)(ln > 0 ? x.stats.entropy / ln : 0);
+    out[1] = (float)(x.stats.entropy / 16.0);
+    out[2] = (float)x.stats.p_win;
+    out[3] = (float)(x.stats.max_bucket / n);
+    out[4] = (float)(log2(1 + x.stats.expected_rest) / 20.0);
+    out[5] = (float)(x.stats.buckets / n);
+    out[6] = (float)s->incand[g];
+    out[7] = (float)(x.stats.expected_guesses / 6.0);
+    out[8] = (float)(value_total(s, g) / 6.0);
+    out[9] = (float)(ln / 20.0);
+    out[10] = (float)s->rows / 6.0f;
+    out[11] = (float)(x.stats.expected_rest / n);
+    return NB_ACTION_FEATURES;
+}
+
+/* ---------------------------------------------------------------- 残局精确解 */
+
+static uint64_t set_key(const uint32_t *S, uint32_t n) {
+    uint64_t h = nb_fnv1a(S, (size_t)n * sizeof(uint32_t), 1469598103934665603ULL);
+    return h ? h : 1;
+}
+
+static double lb_size(uint32_t m) { return m <= 1 ? 1.0 : 2.0 - 1.0 / m; }
+
+static double exact_rec(nb_solver *s, const uint32_t *S, uint32_t n, int depth, double cutoff, uint32_t *best_guess) {
+    if (n == 1) {
+        *best_guess = S[0];
+        return 1;
+    }
+    if (n == 2) {
+        *best_guess = S[0];
+        return 1.5;
+    }
+    uint64_t key = set_key(S, n);
+    uint32_t mask = (1u << MEMO_BITS) - 1, slot = (uint32_t)key & mask;
+    for (uint32_t p = 0; p < 8; p++) {
+        memo_e *e = &s->memo[(slot + p) & mask];
+        if (e->key == 0) break;
+        if (e->key == key && e->n == n) {
+            *best_guess = e->guess;
+            return e->val;
+        }
+    }
+    if (depth >= EXACT_MAX_DEPTH) return best_expected_in(s, S, n, best_guess);
+
+    /* 猜测：S 的全部成员 + 小探测池中按 E4 最好的几个 */
+    uint32_t np = s->pool ? (s->pool_n < SMALL_POOL ? s->pool_n : SMALL_POOL) : 0;
+    uint32_t *gl = (uint32_t *)nb_xmalloc(((size_t)n + np) * sizeof(uint32_t));
+    uint32_t m = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        gl[m++] = S[k];
+        s->mark[S[k]] = 1;
+    }
+    for (uint32_t k = 0; k < np; k++)
+        if (!s->mark[s->pool[k]]) gl[m++] = s->pool[k];
+    for (uint32_t k = 0; k < n; k++) s->mark[S[k]] = 0;
+    nb_suggestion *st = (nb_suggestion *)nb_xmalloc((size_t)m * sizeof(nb_suggestion));
+    uint8_t *saved = (uint8_t *)nb_xmalloc(m);
+    for (uint32_t k = 0; k < m; k++) saved[k] = s->incand[gl[k]];
+    for (uint32_t k = 0; k < m; k++) s->incand[gl[k]] = k < n;
+    score_guesses(s, gl, m, S, n, st, 1);
+    for (uint32_t k = 0; k < m; k++) s->incand[gl[k]] = saved[k];
+    free(saved);
+    /* 探测只保留最好的 EXACT_PROBES 个；全部按 E4 排序 */
+    for (uint32_t k = 0; k < m; k++) st[k].score = -st[k].stats.expected_guesses + (k < n ? 1e-9 : 0);
+    qsort(st, m, sizeof(nb_suggestion), cmp_sugg);
+    uint32_t kept = 0, probes = 0;
+    for (uint32_t k = 0; k < m; k++) {
+        int cand = 0;
+        for (uint32_t q = 0; q < n; q++)
+            if (S[q] == st[k].guess) {
+                cand = 1;
+                break;
+            }
+        if (!cand && (probes >= EXACT_PROBES || st[k].stats.buckets <= 1)) continue;
+        if (!cand) probes++;
+        st[kept++] = st[k];
+    }
+
+    double best = cutoff;
+    uint32_t bg = S[0];
+    int found = 0;
+    nb_fb win = nb_fb_win(s->len);
+    for (uint32_t k = 0; k < kept; k++) {
+        uint32_t g = st[k].guess;
+        buckets_t B;
+        make_buckets(s, g, S, n, &B);
+        double lb = 1;
+        for (uint32_t q = 0; q < B.nb; q++)
+            if (B.code[q] != win) lb += (double)(B.start[q + 1] - B.start[q]) / n * lb_size(B.start[q + 1] - B.start[q]);
+        if (lb >= best) {
+            buckets_free(&B);
+            continue;
+        }
+        double val = 1, rem = lb - 1;
+        int pruned = 0;
+        for (uint32_t q = 0; q < B.nb && !pruned; q++) {
+            if (B.code[q] == win) continue;
+            uint32_t sz = B.start[q + 1] - B.start[q];
+            double p = (double)sz / n;
+            rem -= p * lb_size(sz);
+            uint32_t sub_guess;
+            double sub_cut = (best - val - rem) / p;
+            double v = exact_rec(s, B.list + B.start[q], sz, depth + 1, sub_cut, &sub_guess);
+            val += p * v;
+            if (val + rem >= best) pruned = 1;
+        }
+        buckets_free(&B);
+        if (!pruned && val < best) {
+            best = val;
+            bg = g;
+            found = 1;
+        }
+    }
+    free(st);
+    free(gl);
+    *best_guess = bg;
+    if (found && cutoff >= 1e29) {
+        memo_e *e = &s->memo[slot];
+        for (uint32_t p = 0; p < 8; p++) {
+            memo_e *c = &s->memo[(slot + p) & mask];
+            if (c->key == 0 || (c->key == key && c->n == n)) {
+                e = c;
+                break;
+            }
+        }
+        e->key = key;
+        e->n = n;
+        e->val = best;
+        e->guess = bg;
+    }
+    return found ? best : cutoff;
+}
+
+static uint32_t exact_choose(nb_solver *s) {
+    memset(s->memo, 0, ((size_t)1 << MEMO_BITS) * sizeof(memo_e));
+    uint32_t g = s->cands[0];
+    exact_rec(s, s->cands, s->n, 0, 1e30, &g);
+    return g;
+}
+
+/* ---------------------------------------------------------------- 策略 */
+
+static void fill_stats(nb_solver *s, nb_suggestion *out, uint32_t k) {
+    uint32_t *ids = (uint32_t *)nb_xmalloc((size_t)(k ? k : 1) * sizeof(uint32_t));
+    double *sc = (double *)nb_xmalloc((size_t)(k ? k : 1) * sizeof(double));
+    for (uint32_t i = 0; i < k; i++) {
+        ids[i] = out[i].guess;
+        sc[i] = out[i].score;
+    }
+    score_guesses(s, ids, k, s->cands, s->n, out, s->nth);
+    for (uint32_t i = 0; i < k; i++) out[i].score = sc[i];
+    free(ids);
+    free(sc);
+}
+
+static int suggest_freq(nb_solver *s, nb_suggestion *out, int k) {
+    const nb_dict *d = s->d;
+    int len = s->len;
+    uint32_t pos[NB_MAX_LEN][NB_SYMBOLS], pres[NB_SYMBOLS];
+    memset(pos, 0, sizeof(pos));
+    memset(pres, 0, sizeof(pres));
+    for (uint32_t q = 0; q < s->n; q++) {
+        const uint8_t *x = nb_dsyms(d, s->cands[q]);
+        unsigned seen = 0;
+        for (int i = 0; i < len; i++) {
+            pos[i][x[i]]++;
+            seen |= 1u << x[i];
+        }
+        for (int c = 0; c < NB_SYMBOLS; c++)
+            if (seen & (1u << c)) pres[c]++;
+    }
+    reserve_guesses(s, s->n);
+    double n = s->n;
+    for (uint32_t q = 0; q < s->n; q++) {
+        const uint8_t *x = nb_dsyms(d, s->cands[q]);
+        unsigned seen = 0;
+        double sc = 0;
+        for (int i = 0; i < len; i++) {
+            sc += pos[i][x[i]] / n;
+            if (!(seen & (1u << x[i]))) {
+                /* 新字符：越接近“一半候选含有”越有信息 */
+                double p = pres[x[i]] / n;
+                sc += p * (1 - p) * 2;
+                seen |= 1u << x[i];
+            }
+        }
+        s->sbuf[q].guess = s->cands[q];
+        s->sbuf[q].score = sc;
+        s->sbuf[q].is_candidate = 1;
+    }
+    qsort(s->sbuf, s->n, sizeof(nb_suggestion), cmp_sugg);
+    uint32_t m = (uint32_t)k < s->n ? (uint32_t)k : s->n;
+    memcpy(out, s->sbuf, m * sizeof(nb_suggestion));
+    fill_stats(s, out, m);
+    return (int)m;
+}
+
+static int suggest_random(nb_solver *s, nb_suggestion *out, int k) {
+    uint32_t m = (uint32_t)k < s->n ? (uint32_t)k : s->n;
+    for (uint32_t i = 0; i < m; i++) {
+        uint32_t g;
+        int dup;
+        do {
+            g = s->cands[nb_rand_below(&s->rng, s->n)];
+            dup = 0;
+            for (uint32_t j = 0; j < i; j++)
+                if (out[j].guess == g) dup = 1;
+        } while (dup);
+        out[i].guess = g;
+        out[i].score = 0;
+    }
+    fill_stats(s, out, m);
+    return (int)m;
+}
+
+typedef double (*rescore_fn)(nb_solver *s, uint32_t g);
+
+static double policy_score(nb_solver *s, uint32_t g) {
+    float x[NB_ACTION_FEATURES];
+    nb_action_features(s, g, x);
+    return nb_mlp_eval(s->o.policy, x);
+}
+
+static int suggest_rescored(nb_solver *s, nb_suggestion *out, int k, uint32_t K, rescore_fn fn, int minimize,
+                            uint64_t *rng) {
+    uint32_t m = rank_guesses(s, NB_STRAT_EXPECTED, 0, rng);
+    if (K > m) K = m;
+    nb_suggestion *top = (nb_suggestion *)nb_xmalloc((size_t)(K ? K : 1) * sizeof(nb_suggestion));
+    memcpy(top, s->sbuf, (size_t)K * sizeof(nb_suggestion));
+    for (uint32_t i = 0; i < K; i++) {
+        double v = fn(s, top[i].guess);
+        top[i].score = minimize ? -v : v;
+    }
+    qsort(top, K, sizeof(nb_suggestion), cmp_sugg);
+    uint32_t outn = (uint32_t)k < K ? (uint32_t)k : K;
+    memcpy(out, top, outn * sizeof(nb_suggestion));
+    free(top);
+    return (int)outn;
+}
+
+static int suggest_impl(nb_solver *s, nb_suggestion *out, int k, uint64_t *rng) {
+    if (s->n == 0 || k <= 0) return 0;
+    switch (s->strat) {
+    case NB_STRAT_RANDOM: return suggest_random(s, out, k);
+    case NB_STRAT_FREQ: return suggest_freq(s, out, k);
+    case NB_STRAT_LOOKAHEAD:
+        return suggest_rescored(s, out, k, s->o.lookahead_k ? s->o.lookahead_k : 8, two_step, 1, rng);
+    case NB_STRAT_VALUE: return suggest_rescored(s, out, k, s->o.top_k ? s->o.top_k : 16, value_total, 1, rng);
+    default: {
+        /* ML-3 没有策略模型时退化为 E4 */
+        if (s->strat == NB_STRAT_POLICY && s->o.policy)
+            return suggest_rescored(s, out, k, s->o.top_k ? s->o.top_k : 16, policy_score, 0, rng);
+        nb_strategy st = s->strat == NB_STRAT_POLICY ? NB_STRAT_EXPECTED : s->strat;
+        uint32_t m = rank_guesses(s, st, st == NB_STRAT_ENTROPY_HARD, rng);
+        uint32_t outn = (uint32_t)k < m ? (uint32_t)k : m;
+        memcpy(out, s->sbuf, outn * sizeof(nb_suggestion));
+        return (int)outn;
+    }
+    }
+}
+
+int nb_solver_suggest(nb_solver *s, nb_suggestion *out, int k) {
+    if (s->rows == 0) {
+        uint64_t r = s->o.seed ^ 0x0F0F0F0FULL;
+        return suggest_impl(s, out, k, &r);
+    }
+    return suggest_impl(s, out, k, &s->rng);
+}
+
+static int uses_endgame(nb_strategy st) {
+    return st == NB_STRAT_EXPECTED || st == NB_STRAT_LOOKAHEAD || st == NB_STRAT_VALUE || st == NB_STRAT_POLICY;
+}
+
+uint32_t nb_solver_choose(nb_solver *s) {
+    if (s->n == 0) return NB_NONE;
+    if (s->strat == NB_STRAT_RANDOM) return s->cands[nb_rand_below(&s->rng, s->n)];
+    if (s->n <= 2) return s->cands[0];
+    if (s->o.book && s->o.book_moves && !s->off_book && s->rows <= 1) {
+        uint32_t g;
+        if (nb_book_lookup(s->o.book, s->gid, s->gfb, s->rows, &g)) return g;
+    }
+    if (s->rows == 0 && s->root_valid) return s->root;
+    if (s->o.endgame && s->n <= s->o.endgame && uses_endgame(s->strat)) return exact_choose(s);
+    nb_suggestion best;
+    if (nb_solver_suggest(s, &best, 1) < 1) return s->cands[0];
+    if (s->rows == 0) nb_solver_set_root(s, best.guess);
+    return best.guess;
+}

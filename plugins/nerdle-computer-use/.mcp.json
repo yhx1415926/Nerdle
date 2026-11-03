@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nerdle-computer-use": {
+      "command": "${HOME}/Library/Application Support/NerdleCU/bin/cu-mcp",
+      "args": []
+    }
+  }
+}

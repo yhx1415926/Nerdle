@@ -1,0 +1,12 @@
+{
+  "name": "nerdle",
+  "owner": { "name": "Nerdle 课程项目" },
+  "metadata": { "description": "Nerdle 课程项目附带的 Claude Code 插件" },
+  "plugins": [
+    {
+      "name": "nerdle-computer-use",
+      "source": "./nerdle-computer-use",
+      "description": "类似 Codex Computer Use 的 macOS 操作能力（截图、无障碍树、OCR、点击、输入、按 App 授权、急停）与本地 Nerdle 求解器，以 MCP 服务器提供。"
+    }
+  ]
+}

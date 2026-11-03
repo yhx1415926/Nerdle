@@ -1,0 +1,14 @@
+{
+  "len": 10,
+  "games": 10000,
+  "seed": 2026,
+  "commutative": 1,
+  "results": [
+    {"strategy": "random", "title": "E1 随机一致候选", "avg": 3.732400, "worst": 9, "fails": 27, "ms_per_game": 56.9245, "ms_per_move": 15.2514, "book": false, "hist": [0,0,136,3721,5005,992,119,27,0,0,0,0]},
+    {"strategy": "freq", "title": "E2 位置频率", "avg": 3.460100, "worst": 8, "fails": 9, "ms_per_game": 123.3987, "ms_per_move": 35.6633, "book": false, "hist": [0,0,239,5411,3918,384,39,9,0,0,0,0]},
+    {"strategy": "entropy", "title": "E3 最大熵", "avg": 3.366000, "worst": 5, "fails": 0, "ms_per_game": 255.4716, "ms_per_move": 75.8977, "book": false, "hist": [0,0,174,6034,3750,42,0,0,0,0,0,0]},
+    {"strategy": "entropy-hard", "title": "E3' 最大熵·仅候选", "avg": 3.354400, "worst": 8, "fails": 4, "ms_per_game": 201.8223, "ms_per_move": 60.1664, "book": false, "hist": [0,0,190,6238,3431,125,12,4,0,0,0,0]},
+    {"strategy": "expected", "title": "E4 期望步数", "avg": 3.325800, "worst": 5, "fails": 0, "ms_per_game": 150.3016, "ms_per_move": 45.1926, "book": true, "hist": [0,0,265,6306,3335,94,0,0,0,0,0,0]},
+    {"strategy": "minimax", "title": "E8 最大桶最小", "avg": 3.410100, "worst": 5, "fails": 0, "ms_per_game": 298.8399, "ms_per_move": 87.6338, "book": false, "hist": [0,0,137,5665,4158,40,0,0,0,0,0,0]}
+  ]
+}

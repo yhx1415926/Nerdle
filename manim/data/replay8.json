@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "len": 8,
+  "strategy": "entropy",
+  "strategy_title": "E3 最大熵",
+  "dict_size": 17723,
+  "answer": "12+34=46",
+  "steps": [
+    {
+      "step": 1,
+      "candidates_before": 17723,
+      "bits_before": 14.113335,
+      "guess": "48-32=16",
+      "feedback": "pbbgpgpg",
+      "won": false,
+      "entropy": 9.775178,
+      "p_win": 0.000056,
+      "expected_guesses": 3.193817,
+      "max_bucket": 111,
+      "buckets": 1689,
+      "bucket_sizes": [111,106,103,89,87,87,85,85,84,81,80,76,76,76,75,75,74,74,71,71,71,69,69,69,68,68,67,66,66,64,64,63,62,62,62,62,62,60,59,59,58,57,57,57,57,56,55,55,54,54,54,54,52,52,52,51,51,51,51,51,50,50,49,49,48,48,48,47,47,47,47,45,45,44,44,43,43,43,43,43,43,42,42,42,41,41,40,40,40,39,39,39,39,39,39,38,38,38,38,38,38,37,37,37,37,37,37,37,37,37,36,36,36,36,35,35,35,35,34,34,34,34,34,33,33,33,33,33,33,33,33,33,32,32,32,32,32,32,32,32,32,31,31,31,31,31,31,31,31,31,31,30,30,30,30,30,30,30,29,29,29,29,29,29,29,29,29,29,28,28,28,28,28,28,28,27,27,27,26,26,26,26,26,26,26,26,26,26,26,26,26,26,26,25,25,25,25,25,25,24],
+      "candidate_sample": ["100-1=99","128/2=64","14-5-5=4","17+76=93","1-10+9=0","22+35=57","27+20=47","2*62=124","344/8=43","3+10-5=8","410/82=5","47+47=94","4*62=248","54/6-6=3","5+9-13=1","62-39=23","6+12/4=9","70+27=97","77-65=12","7*6-39=3","85*5=425","8*29=232","93-54=39","9+5-12=2"],
+      "suggestions": [
+        {"guess": "48-32=16", "score": 9.775179, "entropy": 9.775178, "p_win": 0.000056, "expected_guesses": 3.015507, "max_bucket": 111, "candidate": true},
+        {"guess": "48-36=12", "score": 9.757314, "entropy": 9.757313, "p_win": 0.000056, "expected_guesses": 3.018038, "max_bucket": 105, "candidate": true},
+        {"guess": "43-25=18", "score": 9.751333, "entropy": 9.751332, "p_win": 0.000056, "expected_guesses": 3.019706, "max_bucket": 149, "candidate": true},
+        {"guess": "46-27=19", "score": 9.745807, "entropy": 9.745806, "p_win": 0.000056, "expected_guesses": 3.018113, "max_bucket": 131, "candidate": true},
+        {"guess": "45-27=18", "score": 9.743247, "entropy": 9.743246, "p_win": 0.000056, "expected_guesses": 3.017571, "max_bucket": 106, "candidate": true},
+        {"guess": "46-29=17", "score": 9.743078, "entropy": 9.743077, "p_win": 0.000056, "expected_guesses": 3.018933, "max_bucket": 131, "candidate": true}],
+      "candidates_after": 1,
+      "bits_gained": 14.113335
+    },
+    {
+      "step": 2,
+      "candidates_before": 1,
+      "bits_before": 0.000000,
+      "guess": "12+34=46",
+      "feedback": "gggggggg",
+      "won": true,
+      "entropy": 0.000000,
+      "p_win": 1.000000,
+      "expected_guesses": 1.000000,
+      "max_bucket": 1,
+      "buckets": 1,
+      "bucket_sizes": [1],
+      "candidate_sample": ["12+34=46"],
+      "suggestions": [
+        {"guess": "12+34=46", "score": 0.000001, "entropy": 0.000000, "p_win": 1.000000, "expected_guesses": 1.000000, "max_bucket": 1, "candidate": true},
+        {"guess": "100-1=99", "score": 0.000000, "entropy": 0.000000, "p_win": 0.000000, "expected_guesses": 2.000000, "max_bucket": 1, "candidate": false},
+        {"guess": "100-2=98", "score": 0.000000, "entropy": 0.000000, "p_win": 0.000000, "expected_guesses": 2.000000, "max_bucket": 1, "candidate": false},
+        {"guess": "100-3=97", "score": 0.000000, "entropy": 0.000000, "p_win": 0.000000, "expected_guesses": 2.000000, "max_bucket": 1, "candidate": false},
+        {"guess": "100-4=96", "score": 0.000000, "entropy": 0.000000, "p_win": 0.000000, "expected_guesses": 2.000000, "max_bucket": 1, "candidate": false},
+        {"guess": "100-5=95", "score": 0.000000, "entropy": 0.000000, "p_win": 0.000000, "expected_guesses": 2.000000, "max_bucket": 1, "candidate": false}],
+      "candidates_after": 1,
+      "bits_gained": 0.000000
+    }
+  ],
+  "solved": true,
+  "total_steps": 2
+}

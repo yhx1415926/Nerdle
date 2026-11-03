@@ -1,0 +1,7 @@
+# 把下面这段加入 ~/.codex/config.toml（把路径中的用户名换成你的；或运行 ./script/install_mcp.sh --register-codex）
+# Codex 启动 cu-mcp 时，录屏与辅助功能权限记在 Codex App（或你运行 codex 的终端）名下。
+[mcp_servers.nerdle-computer-use]
+command = "/Users/你的用户名/Library/Application Support/NerdleCU/bin/cu-mcp"
+args = []
+startup_timeout_sec = 20
+tool_timeout_sec = 120

@@ -1,0 +1,5 @@
+module CNerdle {
+    header "nerdle.h"
+    link "m"
+    export *
+}
