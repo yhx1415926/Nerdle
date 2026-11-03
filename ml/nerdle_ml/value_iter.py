@@ -20,26 +20,29 @@ import time
 import numpy as np
 import torch
 
-from . import core, selfplay
+from . import core, selfplay, runtime
 from .export import MLP, save_mlp
 
 DOCS = core.ROOT / "docs" / "data"
 
 
-def train(model: MLP, x: np.ndarray, y: np.ndarray, epochs: int, lr: float, seed: int) -> tuple[float, float]:
+def train(model: MLP, x: np.ndarray, y: np.ndarray, epochs: int, lr: float, seed: int, device="cpu") -> tuple[float, float]:
+    if len(x) < 2 or epochs < 1:
+        raise ValueError("training needs at least two states and a positive epoch count")
+    model.to(device)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     idx = rng.permutation(len(x))
     n_val = max(1, len(x) // 10)
     val, tr = idx[:n_val], idx[n_val:]
     model.set_normalization(x[tr], y[tr])
-    xt, yt = torch.tensor(x[tr]), torch.tensor((y[tr] - float(model.out_bias)) / float(model.out_scale))
-    xv, yv = torch.tensor(x[val]), torch.tensor(y[val])
+    xt, yt = torch.tensor(x[tr], device=device), torch.tensor((y[tr] - float(model.out_bias)) / float(model.out_scale), device=device)
+    xv, yv = torch.tensor(x[val], device=device), torch.tensor(y[val], device=device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
     bs = 512
     for _ in range(epochs):
-        perm = torch.randperm(len(xt))
+        perm = torch.randperm(len(xt), device=xt.device)
         for i in range(0, len(xt), bs):
             b = perm[i:i + bs]
             loss = torch.mean((model.raw(xt[b]) - yt[b]) ** 2)
@@ -48,7 +51,7 @@ def train(model: MLP, x: np.ndarray, y: np.ndarray, epochs: int, lr: float, seed
             opt.step()
         sched.step()
     with torch.no_grad():
-        tr_mse = float(torch.mean((model(xt) - torch.tensor(y[tr])) ** 2))
+        tr_mse = float(torch.mean((model(xt) - torch.tensor(y[tr], device=device)) ** 2))
         val_mse = float(torch.mean((model(xv) - yv) ** 2))
     return tr_mse, val_mse
 
@@ -67,14 +70,15 @@ def main(argv=None):
     ap.add_argument("--book-moves", action="store_true", help="前两手走开局库（默认只用开局库的探测池）")
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--seed", type=int, default=23)
+    ap.add_argument("--device", choices=("auto", "cpu", "mps"), default="auto")
     args = ap.parse_args(argv)
-
-    torch.set_num_threads(max(1, torch.get_num_threads()))
+    runtime.positive(ap, args, ("games", "iters", "eval", "epochs", "keep"))
+    if not 0 <= args.epsilon <= 1 or args.lr <= 0:
+        ap.error("epsilon must be in [0,1] and lr must be positive")
+    device = runtime.configure(args.seed, args.device)
     d = core.Dict.get(args.len)
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(d.size).astype(np.uint32)
-    n_eval = min(args.eval, d.size // 3)
-    eval_ans, pool = perm[:n_eval], perm[n_eval:]
+    eval_ans, pool = runtime.answer_split(d, args.eval, args.seed, args.games * args.iters * 2)
     curve_path = core.DATA / f"curve{args.len}.txt"
     curve = core.load_curve(curve_path)
     use_book = (core.DATA / f"book{args.len}.bin").exists()
@@ -83,14 +87,14 @@ def main(argv=None):
     tmp = core.DATA / f"value{args.len}.tmp.bin"
 
     def cfg(strategy, value=None):
-        return core.Config(args.len, strategy, curve=curve, use_book=use_book, book_moves=args.book_moves, value=value)
+        return core.Config(args.len, strategy, threads=runtime.workers(args.workers), curve=curve, use_book=use_book, book_moves=args.book_moves, value=value)
 
     t0 = time.time()
     base = core.bench(d, cfg("expected"), eval_ans)
     print(f"基线 E4：平均 {base['avg']:.4f} 步，最坏 {base['worst']}，失败 {base['fails']}（{time.time() - t0:.0f} 秒）")
-    report = {"len": args.len, "args": vars(args), "baseline": {k: v for k, v in base.items() if k != "steps"},
+    report = {"len": args.len, "args": vars(args), "device": str(device), "split": "equivalence-class-disjoint", "dict_hash": f"{d.hash:016x}", "validation_games": len(eval_ans), "baseline": {k: v for k, v in base.items() if k != "steps"},
               "iterations": []}
-    best = base["avg"]
+    best = float("inf")
     datasets: list[tuple[np.ndarray, np.ndarray]] = []
     model_path = None
     for it in range(args.iters):
@@ -106,8 +110,9 @@ def main(argv=None):
         x = np.concatenate([a for a, _ in datasets])
         y = np.concatenate([b for _, b in datasets])
         t_play = time.time() - t0
+        torch.manual_seed(args.seed + it)
         model = MLP(core.NB_FEATURES, hidden)
-        tr_mse, val_mse = train(model, x, y, args.epochs, args.lr, args.seed + it)
+        tr_mse, val_mse = train(model, x, y, args.epochs, args.lr, args.seed + it, device)
         save_mlp(model, tmp)
         res = core.bench(d, cfg("value", core.Model(tmp)), eval_ans)
         improved = res["avg"] < best - 1e-9
@@ -130,8 +135,8 @@ def main(argv=None):
         tmp.unlink()
     report["best_avg"] = best
     DOCS.mkdir(parents=True, exist_ok=True)
-    with open(DOCS / f"ml2_value{args.len}.json", "w") as f:
-        json.dump(report, f, ensure_ascii=False, indent=1)
+    report["improved_over_baseline"] = best < base["avg"]
+    runtime.write_report(DOCS / f"ml2_value{args.len}.json", report)
     if final.exists():
         print(f"最佳 ML-2：平均 {best:.4f} 步（基线 {base['avg']:.4f}），模型 {final}")
     else:

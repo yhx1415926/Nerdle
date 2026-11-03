@@ -25,7 +25,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from . import core
+from . import core, runtime
 
 DOCS = core.ROOT / "docs" / "data"
 MODELS = core.ROOT / "ml" / "models"
@@ -107,7 +107,7 @@ class Guesser(nn.Module):
         self.row = nn.Embedding(MAX_ROWS + 1, d)
         self.pos = nn.Embedding(length + 1, d)
         layer = nn.TransformerEncoderLayer(d, heads, 2 * d, dropout=0.0, batch_first=True, norm_first=True)
-        self.body = nn.TransformerEncoder(layer, layers)
+        self.body = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.head = nn.Linear(d, N_SYM)
 
     def forward(self, toks, rows, pos, pad_mask):
@@ -258,22 +258,23 @@ def main(argv=None):
     ap.add_argument("--rl-games", type=int, default=256)
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--seed", type=int, default=41)
+    ap.add_argument("--device", choices=("auto", "cpu", "mps"), default="auto")
     args = ap.parse_args(argv)
-
-    torch.manual_seed(args.seed)
-    device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    runtime.positive(ap, args, ("games", "epochs", "eval", "beam", "rl_games"))
+    if args.rl_rounds < 0:
+        ap.error("--rl-rounds must be nonnegative")
+    device = runtime.configure(args.seed, args.device)
     d = core.Dict.get(args.len)
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(d.size).astype(np.uint32)
-    eval_ans, pool = perm[:args.eval], perm[args.eval:]
-    workers = args.workers or (os.cpu_count() or 2)
+    eval_ans, pool = runtime.answer_split(d, args.eval, args.seed, args.games + args.rl_games * args.rl_rounds)
+    workers = runtime.workers(args.workers)
 
     t0 = time.time()
     data = collect(args.len, pool[:min(args.games, len(pool))], workers)
     print(f"收集老师（E4）的决策 {len(data)} 条（{time.time() - t0:.0f} 秒）；设备 {device}")
     model = Guesser(args.len).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
-    report = {"len": args.len, "args": vars(args), "epochs": [], "rl": []}
+    report = {"len": args.len, "args": vars(args), "device": str(device), "split": "equivalence-class-disjoint", "dict_hash": f"{d.hash:016x}", "validation_games": len(eval_ans), "epochs": [], "rl": []}
     bs = 256
     for ep in range(args.epochs):
         t0 = time.time()
@@ -290,7 +291,7 @@ def main(argv=None):
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            total += float(loss) * len(batch)
+            total += float(loss.detach()) * len(batch)
             correct += int((sel.argmax(-1) == tgt).all(-1).sum())
             count += len(batch)
         print(f"第 {ep + 1} 轮模仿：损失 {total / count:.4f}，整式与老师一致 {100 * correct / count:.1f}%（{time.time() - t0:.0f} 秒）")
@@ -301,7 +302,8 @@ def main(argv=None):
         steps = [play(model, d, int(a), args.beam, device) for a in eval_ans[:n]]
         s = np.array(steps)
         solved = s <= 10
-        return {"games": int(len(s)), "avg_solved": float(s[solved].mean()) if solved.any() else None,
+        return {"games": int(len(s)), "solve_rate_6": float((s <= 6).mean()),
+                "avg_capped_7": float(np.minimum(s, 7).mean()), "avg_solved": float(s[solved].mean()) if solved.any() else None,
                 "fails_6": int((s > 6).sum()), "unsolved_10": int((~solved).sum()),
                 "hist": [int((s == k).sum()) for k in range(1, 12)]}
 
@@ -316,7 +318,7 @@ def main(argv=None):
         t0 = time.time()
         model.train()
         logps, rewards = [], []
-        for a in pool[rng.choice(len(pool), args.rl_games, replace=False)]:
+        for a in pool[rng.choice(len(pool), min(args.rl_games, len(pool)), replace=False)]:
             a = int(a)
             a_syms, hist, ep_logp, steps = d.syms(a), [], [], 0
             for steps in range(1, 11):
@@ -345,10 +347,10 @@ def main(argv=None):
                 import ctypes as C
                 fb = int(core.lib.nb_feedback((C.c_uint8 * args.len)(*pre), (C.c_uint8 * args.len)(*a_syms), args.len))
                 hist.append((pre, fb_colors(fb, args.len)))
-            logps.append(torch.stack([x if torch.is_tensor(x) else torch.tensor(x) for x in ep_logp]).sum())
+            logps.append(torch.stack([x if torch.is_tensor(x) else torch.tensor(x, device=device) for x in ep_logp]).sum())
             rewards.append(-float(steps))
         rw = torch.tensor(rewards, device=device)
-        adv = (rw - rw.mean()) / (rw.std() + 1e-6)
+        adv = (rw - rw.mean()) / (rw.std(unbiased=False) + 1e-6)
         loss = -(torch.stack(logps) * adv).mean()
         opt.zero_grad()
         loss.backward()
@@ -362,10 +364,12 @@ def main(argv=None):
         report["rl_eval"] = ev
 
     MODELS.mkdir(parents=True, exist_ok=True)
-    torch.save(model.state_dict(), MODELS / f"neural{args.len}.pt")
+    checkpoint = {"format": "nerdle-neural-v1", "length": args.len, "seed": args.seed,
+                  "architecture": {"d": 128, "layers": 3, "heads": 4},
+                  "state_dict": {name: value.detach().cpu() for name, value in model.state_dict().items()}}
+    torch.save(checkpoint, MODELS / f"neural{args.len}.pt")
     DOCS.mkdir(parents=True, exist_ok=True)
-    with open(DOCS / f"ml4_neural{args.len}.json", "w") as f:
-        json.dump(report, f, ensure_ascii=False, indent=1)
+    runtime.write_report(DOCS / f"ml4_neural{args.len}.json", report)
     print(f"模型 ml/models/neural{args.len}.pt；报告 docs/data/ml4_neural{args.len}.json")
 
 

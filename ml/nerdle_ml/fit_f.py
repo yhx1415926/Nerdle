@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core, selfplay
+from . import core, selfplay, runtime
 
 DOCS = core.ROOT / "docs" / "data"
 
@@ -72,6 +72,7 @@ def fit_curve(n: np.ndarray, rem: np.ndarray, width: float = 0.5) -> tuple[np.nd
 
 
 def write_curve(path: Path, x: np.ndarray, y: np.ndarray, note: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
         f.write(f"# f(H) 曲线（ML-1）：log2(候选数) 期望还需猜测次数（含最后一次）\n# {note}\n")
         for a, b in zip(x, y):
@@ -87,20 +88,19 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--seed", type=int, default=11)
     args = ap.parse_args(argv)
+    runtime.positive(ap, args, ("games", "rounds", "eval"))
 
     d = core.Dict.get(args.len)
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(d.size).astype(np.uint32)
-    n_eval = min(args.eval, d.size // 2)
-    eval_ans = perm[:n_eval]
-    pool = perm[n_eval:]
+    eval_ans, pool = runtime.answer_split(d, args.eval, args.seed, args.games * args.rounds * 2)
     out_path = core.DATA / f"curve{args.len}.txt"
-    report = {"len": args.len, "rounds": []}
+    report = {"len": args.len, "args": vars(args), "split": "equivalence-class-disjoint", "dict_hash": f"{d.hash:016x}", "validation_games": len(eval_ans), "rounds": []}
 
-    base = core.bench(d, core.Config(args.len, "expected"), eval_ans)
+    base = core.bench(d, core.Config(args.len, "expected", threads=runtime.workers(args.workers)), eval_ans)
     print(f"E4 + 默认曲线：平均 {base['avg']:.4f} 步，最坏 {base['worst']}，失败 {base['fails']}")
     report["baseline"] = {k: v for k, v in base.items() if k != "steps"}
-    best_avg, data_curve = base["avg"], None
+    best_avg, data_curve, best_fit = base["avg"], None, float("inf")
+    learned_path = core.DATA / f"curve{args.len}.learned.txt"
     for r in range(args.rounds):
         strategy = "entropy" if r == 0 else "expected"
         answers = pool[rng.choice(len(pool), size=min(args.games, len(pool)), replace=False)]
@@ -111,13 +111,16 @@ def main(argv=None):
         x, y, table = fit_curve(data["n"], data["remaining"])
         round_path = core.DATA / f"curve{args.len}.round{r + 1}.txt"
         write_curve(round_path, x, y, f"第 {r + 1} 轮，数据来自 {strategy}，{len(answers)} 局，{len(data['n'])} 个局面")
-        res = core.bench(d, core.Config(args.len, "expected", curve=core.load_curve(round_path)), eval_ans)
+        res = core.bench(d, core.Config(args.len, "expected", threads=runtime.workers(args.workers), curve=core.load_curve(round_path)), eval_ans)
         dt = time.time() - t0
         print(f"第 {r + 1} 轮（数据来自 {strategy}）：{len(data['n'])} 个局面，E4 + 拟合曲线 平均 {res['avg']:.4f} 步，"
               f"最坏 {res['worst']}，失败 {res['fails']}（{dt:.0f} 秒）")
         report["rounds"].append({"source": strategy, "games": int(len(answers)), "states": int(len(data["n"])),
                                  "selfplay_avg": float(data["steps"].mean()), "curve": {"x": x.tolist(), "y": y.tolist()},
                                  "bins": table, "bench": {k: v for k, v in res.items() if k != "steps"}})
+        if res["avg"] < best_fit:
+            best_fit = res["avg"]
+            learned_path.write_text(round_path.read_text())
         data_curve = round_path  # 下一轮用本轮曲线驱动 E4 产生数据
         if res["avg"] < best_avg - 1e-9:
             best_avg = res["avg"]
@@ -130,9 +133,10 @@ def main(argv=None):
     if "chosen_round" not in report:
         print("拟合曲线没有优于默认曲线，未写入 curve 文件。")
     DOCS.mkdir(parents=True, exist_ok=True)
-    with open(DOCS / f"ml1_curve{args.len}.json", "w") as f:
-        json.dump(report, f, ensure_ascii=False, indent=1)
-    print(f"曲线已写入 {out_path}；报告 docs/data/ml1_curve{args.len}.json")
+    report["promoted"] = "chosen_round" in report
+    report["learned_avg"] = best_fit
+    runtime.write_report(DOCS / f"ml1_curve{args.len}.json", report)
+    print(f"拟合曲线 {learned_path}；默认策略{'已更新' if report['promoted'] else '保留原曲线'}；报告 docs/data/ml1_curve{args.len}.json")
 
 
 if __name__ == "__main__":

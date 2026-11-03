@@ -22,7 +22,7 @@ import time
 import numpy as np
 import torch
 
-from . import core
+from . import core, runtime
 from .export import MLP, numpy_forward, save_mlp, to_numpy_params
 
 DOCS = core.ROOT / "docs" / "data"
@@ -39,7 +39,7 @@ def _init(length, k, value_path, curve_path, use_book, seed):
     cfg = core.Config(length, "expected", threads=1, top_k=k, use_book=use_book, book_moves=False, value=value,
                       curve=curve)
     _W.clear()
-    _W.update(d=d, s=core.Solver(d, cfg), k=k, root=None, rng=np.random.default_rng(seed + os.getpid()))
+    _W.update(d=d, s=core.Solver(d, cfg), k=k, root=None, seed=seed)
 
 
 def _decision(s: core.Solver, k: int):
@@ -50,14 +50,14 @@ def _decision(s: core.Solver, k: int):
 
 
 def _episodes(job):
-    params, answers, temperature, greedy = job
+    params, answers, temperature, greedy, teacher = job
     d: core.Dict = _W["d"]
     s: core.Solver = _W["s"]
     k = _W["k"]
-    rng = _W["rng"]
     out = []
     for a in answers:
         a = int(a)
+        rng = np.random.default_rng((_W["seed"] ^ (a * 0x9E3779B1)) % (1 << 63))
         s.reset(int(a) * 2654435761 % (1 << 63))
         steps, traj = 0, []
         while True:
@@ -74,7 +74,7 @@ def _episodes(job):
                 logits = numpy_forward(params, feats) / temperature
                 p = np.exp(logits - logits.max())
                 p /= p.sum()
-                act = int(np.argmax(p)) if greedy else int(rng.choice(len(p), p=p))
+                act = 0 if teacher else int(np.argmax(p)) if greedy else int(rng.choice(len(p), p=p))
                 g = int(ids[act])
                 feats_pad = np.zeros((k, core.NB_ACTION_FEATURES), np.float32)
                 feats_pad[:len(feats)] = feats
@@ -101,8 +101,10 @@ class Pool:
             ctx = mp.get_context("fork") if sys.platform.startswith("linux") else mp.get_context("spawn")
             self.pool = ctx.Pool(workers, initializer=_init, initargs=init)
 
-    def run(self, params, answers, temperature=1.0, greedy=False, chunk=32):
-        jobs = [(params, answers[i:i + chunk], temperature, greedy) for i in range(0, len(answers), chunk)]
+    def run(self, params, answers, temperature=1.0, greedy=False, chunk=32, teacher=False):
+        if temperature <= 0 or chunk < 1:
+            raise ValueError("temperature and chunk must be positive")
+        jobs = [(params, answers[i:i + chunk], temperature, greedy, teacher) for i in range(0, len(answers), chunk)]
         res = map(_episodes, jobs) if self.pool is None else self.pool.imap(_episodes, jobs)
         return [e for part in res for e in part]
 
@@ -133,14 +135,14 @@ def batch_from(episodes, k):
 def real_rows(b) -> np.ndarray:
     """去掉补齐用的空动作，只用真实动作的特征计算标准化参数。"""
     k = b["feats"].shape[1]
-    mask = (torch.arange(k)[None, :] < b["counts"][:, None]).reshape(-1)
-    return b["feats"].reshape(-1, core.NB_ACTION_FEATURES)[mask].numpy()
+    mask = (torch.arange(k, device=b["counts"].device)[None, :] < b["counts"][:, None]).reshape(-1)
+    return b["feats"].reshape(-1, core.NB_ACTION_FEATURES)[mask].cpu().numpy()
 
 
 def masked_logits(model: MLP, feats: torch.Tensor, counts: torch.Tensor) -> torch.Tensor:
     b, k, f = feats.shape
     logits = model(feats.reshape(b * k, f)).reshape(b, k)
-    mask = torch.arange(k)[None, :] < counts[:, None]
+    mask = torch.arange(k, device=counts.device)[None, :] < counts[:, None]
     return logits.masked_fill(~mask, -1e9)
 
 
@@ -158,14 +160,16 @@ def main(argv=None):
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--seed", type=int, default=31)
+    ap.add_argument("--bc-epochs", type=int, default=60)
+    ap.add_argument("--device", choices=("auto", "cpu", "mps"), default="auto")
     args = ap.parse_args(argv)
-
-    torch.manual_seed(args.seed)
+    runtime.positive(ap, args, ("k", "episodes", "eval", "epochs", "bc_epochs"))
+    if args.rounds < 0 or args.bc_episodes < 0 or not (args.rounds or args.bc_episodes) or args.lr <= 0:
+        ap.error("need a positive training stage and learning rate")
+    device = runtime.configure(args.seed, args.device)
     d = core.Dict.get(args.len)
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(d.size).astype(np.uint32)
-    n_eval = min(args.eval, d.size // 3)
-    eval_ans, pool_ans = perm[:n_eval], perm[n_eval:]
+    eval_ans, pool_ans = runtime.answer_split(d, args.eval, args.seed, args.episodes * max(1, args.rounds) * 2 + args.bc_episodes)
     value_path = core.DATA / f"value{args.len}.bin"
     curve_path = core.DATA / f"curve{args.len}.txt"
     use_book = (core.DATA / f"book{args.len}.bin").exists()
@@ -173,42 +177,43 @@ def main(argv=None):
     curve = core.load_curve(curve_path)
     final = core.DATA / f"policy{args.len}.bin"
     tmp = core.DATA / f"policy{args.len}.tmp.bin"
-    workers = args.workers or (os.cpu_count() or 2)
+    workers = runtime.workers(args.workers)
     pool = Pool(workers, args.len, args.k, str(value_path) if value else None, str(curve_path) if curve else None,
                 use_book, args.seed)
 
     def bench(strategy, policy=None):
-        cfg = core.Config(args.len, strategy, use_book=use_book, book_moves=False, value=value, curve=curve,
+        cfg = core.Config(args.len, strategy, threads=workers, use_book=use_book, book_moves=False, value=value, curve=curve,
                           policy=policy, top_k=args.k)
         return core.bench(d, cfg, eval_ans)
 
     t0 = time.time()
     base = bench("expected")
     print(f"基线 E4：平均 {base['avg']:.4f} 步，最坏 {base['worst']}（{time.time() - t0:.0f} 秒）")
-    report = {"len": args.len, "args": vars(args), "baseline": {k: v for k, v in base.items() if k != "steps"},
+    report = {"len": args.len, "args": vars(args), "device": str(device), "split": "equivalence-class-disjoint", "dict_hash": f"{d.hash:016x}", "validation_games": len(eval_ans), "baseline": {k: v for k, v in base.items() if k != "steps"},
               "bc": None, "rounds": []}
 
-    model = MLP(core.NB_ACTION_FEATURES, (32, 32))
+    model = MLP(core.NB_ACTION_FEATURES, (32, 32)).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
 
     # 行为克隆：先采一批局面，标签为 E4 的选择（动作 0）
     if args.bc_episodes > 0:
         t0 = time.time()
         init_params = to_numpy_params(model)
-        eps = pool.run(init_params, pool_ans[rng.choice(len(pool_ans), args.bc_episodes, replace=False)], greedy=True)
+        eps = pool.run(init_params, pool_ans[rng.choice(len(pool_ans), min(args.bc_episodes, len(pool_ans)), replace=False)], greedy=True, teacher=True)
         b = batch_from(eps, args.k)
         model.set_normalization(real_rows(b))
-        for _ in range(60):
+        b = {name: tensor.to(device) for name, tensor in b.items()}
+        for _ in range(args.bc_epochs):
             logits = masked_logits(model, b["feats"], b["counts"])
-            loss = torch.nn.functional.cross_entropy(logits, torch.zeros(len(logits), dtype=torch.long))
+            loss = torch.nn.functional.cross_entropy(logits, torch.zeros(len(logits), dtype=torch.long, device=device))
             opt.zero_grad()
             loss.backward()
             opt.step()
         save_mlp(model, tmp)
         res = bench("policy", core.Model(tmp))
-        print(f"行为克隆（模仿 E4）：{len(b['acts'])} 个决策，交叉熵 {float(loss):.4f}；ML-3 平均 {res['avg']:.4f} 步，"
+        print(f"行为克隆（模仿 E4）：{len(b['acts'])} 个决策，交叉熵 {float(loss.detach()):.4f}；ML-3 平均 {res['avg']:.4f} 步，"
               f"最坏 {res['worst']}（{time.time() - t0:.0f} 秒）")
-        report["bc"] = {"decisions": int(len(b["acts"])), "loss": float(loss),
+        report["bc"] = {"decisions": int(len(b["acts"])), "loss": float(loss.detach()),
                         "bench": {k: v for k, v in res.items() if k != "steps"}}
         best = res["avg"]
         tmp.replace(final)
@@ -227,9 +232,10 @@ def main(argv=None):
         if args.bc_episodes <= 0 and first:
             model.set_normalization(real_rows(b))
             first = False
-        adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-6)
+        b = {name: tensor.to(device) for name, tensor in b.items()}
+        adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std(unbiased=False) + 1e-6)
         for _ in range(args.epochs):
-            perm_t = torch.randperm(len(adv))
+            perm_t = torch.randperm(len(adv), device=adv.device)
             for i in range(0, len(adv), 256):
                 j = perm_t[i:i + 256]
                 logits = masked_logits(model, b["feats"][j], b["counts"][j])
@@ -260,8 +266,8 @@ def main(argv=None):
         tmp.unlink()
     report["best_avg"] = best
     DOCS.mkdir(parents=True, exist_ok=True)
-    with open(DOCS / f"ml3_policy{args.len}.json", "w") as f:
-        json.dump(report, f, ensure_ascii=False, indent=1)
+    report["improved_over_baseline"] = best < base["avg"]
+    runtime.write_report(DOCS / f"ml3_policy{args.len}.json", report)
     print(f"最佳 ML-3：平均 {best:.4f} 步（基线 E4 {base['avg']:.4f}），模型 {final}")
 
 

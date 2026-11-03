@@ -16,7 +16,7 @@ import time
 
 import numpy as np
 
-from . import core
+from . import core, runtime
 
 DOCS = core.ROOT / "docs" / "data"
 TITLES = {
@@ -33,10 +33,11 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--strategies", default="random,freq,entropy,entropy-hard,expected,lookahead,minimax,value,policy")
     ap.add_argument("--lookahead-sample", type=int, default=2000, help="E5 较慢，用较小的子集")
+    ap.add_argument("--threads", type=int, default=4)
     args = ap.parse_args(argv)
 
     d = core.Dict.get(args.len)
-    answers = d.sample(args.sample, args.seed)
+    answers = d.sample(0, args.seed) if args.sample == 0 else runtime.heldout_answers(d, args.sample, args.seed)
     curve = core.load_curve(core.DATA / f"curve{args.len}.txt")
     value_p, policy_p = core.DATA / f"value{args.len}.bin", core.DATA / f"policy{args.len}.bin"
     value = core.Model(value_p) if value_p.exists() else None
@@ -49,7 +50,7 @@ def main(argv=None):
             continue
         sub = answers[:args.lookahead_sample] if st == "lookahead" and args.lookahead_sample else answers
         for book_moves in ([True, False] if has_book and st in ("expected", "lookahead", "value", "policy") else [False]):
-            cfg = core.Config(args.len, st, use_book=has_book, book_moves=book_moves, curve=curve, value=value,
+            cfg = core.Config(args.len, st, threads=args.threads, use_book=has_book, book_moves=book_moves, curve=curve, value=value,
                               policy=policy, top_k=12 if st == "policy" else None)
             t0 = time.time()
             r = core.bench(d, cfg, sub)
@@ -59,7 +60,8 @@ def main(argv=None):
             print(f"{TITLES[st]:<18}{'（开局库）' if book_moves else '          '} 平均 {r['avg']:.4f}  最坏 {r['worst']}  "
                   f"失败 {r['fails']}  {r['ms_per_game']:.2f} 毫秒/局  [{r['games']} 题]")
     DOCS.mkdir(parents=True, exist_ok=True)
-    out = {"len": args.len, "sample": int(len(answers)), "seed": args.seed, "dict_size": int(d.size), "results": rows}
+    out = {"len": args.len, "population": "all-equations-including-training" if args.sample == 0 else "reserved-test-classes",
+           "sample": int(len(answers)), "seed": args.seed, "dict_size": int(d.size), "results": rows}
     (DOCS / f"ml_bench{args.len}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
     lines = [f"| 方案 | 开局库 | 题数 | 平均步数 | 最坏 | 超过 6 步 | 1 | 2 | 3 | 4 | 5 | 6 | 毫秒/局 |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import core
+from . import core, runtime
 
 
 @dataclass
@@ -43,16 +43,16 @@ def _init(spec: PlaySpec):
     cfg = core.Config(spec.length, spec.strategy, spec.commutative, threads=1, use_book=spec.use_book,
                       book_moves=spec.book_moves, value=value, curve=curve)
     _W.clear()
-    _W.update(d=d, solver=core.Solver(d, cfg), spec=spec, cfg=cfg, root=None, rng=random.Random(spec.seed + os.getpid()))
+    _W.update(d=d, solver=core.Solver(d, cfg), spec=spec, cfg=cfg, root=None, root_suggestions=None)
 
 
 def _play(answers: list[int]):
     d: core.Dict = _W["d"]
     s: core.Solver = _W["solver"]
     spec: PlaySpec = _W["spec"]
-    rng: random.Random = _W["rng"]
     rows_l, n_l, rem_l, feats, steps_l = [], [], [], [], []
     for a in answers:
+        rng = random.Random(spec.seed ^ (int(a) * 0x9E3779B1))
         s.reset(spec.seed ^ (int(a) * 0x9E3779B1))
         rec = []
         steps = 0
@@ -70,7 +70,15 @@ def _play(answers: list[int]):
                         f = s.features()
                 rec.append((rows, n, f))
             if spec.epsilon > 0 and n > 2 and rng.random() < spec.epsilon:
-                sug = s.suggest(spec.eps_k)
+                # Root scoring uses a fixed solver seed and is identical across games.
+                # Repeating this full-dictionary pass for every exploration game
+                # dominated training time without changing the collected episodes.
+                if rows == 0:
+                    if _W['root_suggestions'] is None:
+                        _W['root_suggestions'] = s.suggest(spec.eps_k)
+                    sug = _W['root_suggestions']
+                else:
+                    sug = s.suggest(spec.eps_k)
                 g = int(rng.choice(sug).guess) if sug else s.choose()
             else:
                 g = s.choose()
@@ -96,7 +104,9 @@ def _play(answers: list[int]):
 
 def run(spec: PlaySpec, answers: np.ndarray, workers: int | None = None, chunk: int = 64) -> dict:
     """并行自对弈。返回 rows、n、remaining（每个局面）、features（可选）与 steps（每局）。"""
-    workers = workers or max(1, (os.cpu_count() or 2))
+    workers = runtime.workers(workers or 0)
+    if chunk <= 0 or not len(answers):
+        raise ValueError("self-play needs answers and a positive chunk size")
     parts = [answers[i:i + chunk].tolist() for i in range(0, len(answers), chunk)]
     # Linux 用 fork（快）；macOS 上 fork 与系统框架 / MPS 不兼容，用 spawn
     ctx = mp.get_context("fork") if sys.platform.startswith("linux") else mp.get_context("spawn")

@@ -117,6 +117,8 @@ _sig("nb_dict_syms", U8P, P, U32)
 _sig("nb_dict_find", C.c_int64, P, U8P)
 _sig("nb_dict_class", U32, P, U32)
 _sig("nb_dict_class_count", U32, P)
+_sig("nb_dict_class_rep", U32, P, U32)
+_sig("nb_dict_class_members", U32, P, U32, C.POINTER(U32P))
 _sig("nb_feedback", C.c_uint16, U8P, U8P, C.c_int)
 _sig("nb_fb_win", C.c_uint16, C.c_int)
 _sig("nb_check", C.c_int, U8P, C.c_int, C.c_uint, C.POINTER(C.c_int64), C.POINTER(C.c_int64))
@@ -131,12 +133,14 @@ _sig("nb_solver_candidates", U32, P, C.POINTER(U32P))
 _sig("nb_solver_rows", C.c_int, P)
 _sig("nb_solver_suggest", C.c_int, P, C.POINTER(Suggestion), C.c_int)
 _sig("nb_solver_choose", U32, P)
+_sig("nb_solver_eval", GuessStats, P, U32)
 _sig("nb_action_features", C.c_int, P, U32, FP)
 _sig("nb_features", C.c_int, P, U32P, U32, C.c_int, FP)
 _sig("nb_guess_eval", GuessStats, P, U32, U32P, U32, C.c_int)
 _sig("nb_partition", U32, P, U32, U32P, U32, C.c_int, U32P)
 _sig("nb_mlp_load", P, C.c_char_p)
 _sig("nb_mlp_free", None, P)
+_sig("nb_mlp_inputs", C.c_int, P)
 _sig("nb_mlp_eval", C.c_float, P, FP)
 _sig("nb_curve_default", None, C.POINTER(Curve))
 _sig("nb_curve_load", C.c_int, C.POINTER(Curve), C.c_char_p)
@@ -163,8 +167,12 @@ class Dict:
     _cache: dict[int, "Dict"] = {}
 
     def __init__(self, length: int):
+        if not 5 <= length <= NB_MAX_LEN:
+            raise ValueError("length must be in 5..10")
         self.len = length
         self.ptr = lib.nb_dict_build(length, 0, 0)
+        if not self.ptr:
+            raise RuntimeError("could not build dictionary")
         self.size = lib.nb_dict_size(self.ptr)
         self.hash = lib.nb_dict_hash(self.ptr)
         self.win = lib.nb_fb_win(length)
@@ -176,6 +184,8 @@ class Dict:
         return cls._cache[length]
 
     def syms(self, i: int) -> list[int]:
+        if not 0 <= i < self.size:
+            raise IndexError(i)
         p = lib.nb_dict_syms(self.ptr, i)
         return [p[k] for k in range(self.len)]
 
@@ -183,7 +193,13 @@ class Dict:
         return syms_to_str(self.syms(i))
 
     def find(self, s: str) -> int:
-        arr = (C.c_uint8 * self.len)(*str_to_syms(s))
+        try:
+            syms = str_to_syms(s)
+        except ValueError:
+            return -1
+        if len(syms) != self.len:
+            return -1
+        arr = (C.c_uint8 * self.len)(*syms)
         return int(lib.nb_dict_find(self.ptr, arr))
 
     def cls(self, i: int) -> int:
@@ -205,12 +221,29 @@ class Model:
     def __init__(self, path: Path):
         self.ptr = lib.nb_mlp_load(str(path).encode())
         if not self.ptr:
+            if Path(path).exists():
+                raise ValueError(f"invalid model: {path}")
             raise FileNotFoundError(path)
 
-    def __del__(self):
+    @property
+    def inputs(self):
+        if not self.ptr:
+            raise RuntimeError("model is closed")
+        return int(lib.nb_mlp_inputs(self.ptr))
+
+    def evaluate(self, values) -> float:
+        values = np.ascontiguousarray(values, dtype=np.float32)
+        if values.shape != (self.inputs,) or not np.isfinite(values).all():
+            raise ValueError("incorrect or non-finite model input")
+        return float(lib.nb_mlp_eval(self.ptr, values.ctypes.data_as(FP)))
+
+    def close(self):
         if getattr(self, "ptr", None):
             lib.nb_mlp_free(self.ptr)
             self.ptr = None
+
+    def __del__(self):
+        self.close()
 
 
 class Book:
@@ -252,6 +285,12 @@ class Config:
     book: Book | None = None
 
     def opts(self) -> SolverOpts:
+        if not 5 <= self.length <= NB_MAX_LEN or self.strategy not in STRAT:
+            raise ValueError("invalid solver length or strategy")
+        if self.value is not None and self.value.inputs != NB_FEATURES:
+            raise ValueError("value model must have 48 inputs")
+        if self.policy is not None and self.policy.inputs != NB_ACTION_FEATURES:
+            raise ValueError("policy model must have 12 inputs")
         o = SolverOpts()
         lib.nb_solver_opts_default(C.byref(o), self.length)
         o.threads = self.threads
@@ -279,10 +318,14 @@ class Config:
 
 class Solver:
     def __init__(self, d: Dict, cfg: Config):
+        if d.len != cfg.length:
+            raise ValueError("solver configuration does not match dictionary length")
         self.d = d
         self.cfg = cfg
         self.opts = cfg.opts()
         self.ptr = lib.nb_solver_new(d.ptr, STRAT[cfg.strategy], C.byref(self.opts))
+        if not self.ptr:
+            raise ValueError("invalid solver configuration")
 
     def __del__(self):
         if getattr(self, "ptr", None):
@@ -313,9 +356,17 @@ class Solver:
         return int(lib.nb_solver_choose(self.ptr))
 
     def suggest(self, k: int) -> list[Suggestion]:
+        if k <= 0:
+            return []
+        k = min(k, self.d.size)
         arr = (Suggestion * k)()
         m = lib.nb_solver_suggest(self.ptr, arr, k)
         return [arr[i] for i in range(m)]
+
+    def stats(self, guess: int) -> GuessStats:
+        if not 0 <= guess < self.d.size:
+            raise IndexError(guess)
+        return lib.nb_solver_eval(self.ptr, guess)
 
     def features(self) -> np.ndarray:
         """当前候选集的局面特征 φ(S)。"""
@@ -360,6 +411,8 @@ def bench(d: Dict, cfg: Config, answers: np.ndarray) -> dict:
     """C 端多线程基准：返回平均步数、最坏、失败数、分布与耗时。"""
     o = cfg.opts()
     answers = np.ascontiguousarray(answers, dtype=np.uint32)
+    if not len(answers) or np.any(answers >= d.size):
+        raise ValueError("benchmark needs valid answers")
     steps = np.zeros(len(answers), dtype=np.uint32)
     r = BenchResult()
     lib.nb_bench(d.ptr, STRAT[cfg.strategy], C.byref(o), answers.ctypes.data_as(U32P), len(answers), C.byref(r),
