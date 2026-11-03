@@ -52,6 +52,7 @@ struct RootView: View {
                 }
             }.background(Palette.background)
         }.foregroundStyle(Palette.ink).sheet(item:$model.editor) { mode in PuzzleEditor(mode:mode).environmentObject(model) }
+            .sheet(isPresented:$model.showDifficulty) { DifficultyPicker().environmentObject(model) }
     }
 }
 struct ModeControls: View {

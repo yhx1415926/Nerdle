@@ -28,11 +28,12 @@ struct Paper<Content:View>: View {
     var body: some View { content().padding(padding).background(.white,in:RoundedRectangle(cornerRadius:20)).overlay(RoundedRectangle(cornerRadius:20).stroke(Palette.border.opacity(0.8),lineWidth:1)) }
 }
 struct PrimaryStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     var secondary = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size:14,weight:.semibold)).padding(.horizontal,18).padding(.vertical,12)
             .foregroundStyle(secondary ? Palette.ink:.white).background(secondary ? Palette.sageLight:Palette.sage,in:RoundedRectangle(cornerRadius:10))
-            .opacity(configuration.isPressed ? 0.76:1).contentShape(RoundedRectangle(cornerRadius:10))
+            .opacity(!enabled ? 0.42:configuration.isPressed ? 0.76:1).contentShape(RoundedRectangle(cornerRadius:10))
     }
 }
 struct Chip: View {

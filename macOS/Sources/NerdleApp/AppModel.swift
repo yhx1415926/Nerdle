@@ -26,7 +26,7 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     @Published var note = ""
     @Published var noteIsError = false
     @Published var game: GameSession?
-    @Published var input = ""
+    @Published var input = "" { didSet { defaults.set(input,forKey:"draft") } }
     @Published var hint: String?
     @Published var assets: [Int:AssetStatus] = [:]
     @Published var length = 10
@@ -35,6 +35,7 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     @Published var commutative = true
     @Published var useAnimations = true
     @Published var editor: EditorMode?
+    @Published var showDifficulty = false
     @Published var editorText = ""
     @Published var editorError = ""
     @Published var createdPuzzle: Puzzle?
@@ -66,6 +67,7 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         if defaults.object(forKey:"animations") != nil { useAnimations = defaults.bool(forKey:"animations") }
         strategy = defaults.object(forKey:"strategy") == nil ? .expected : Strategy(rawValue:defaults.integer(forKey:"strategy")) ?? .expected
         if let data = defaults.data(forKey:"game"),let restored = try? JSONDecoder().decode(GameSession.self,from:data) { game = restored }
+        if let game, game.status == .playing { input = String((defaults.string(forKey:"draft") ?? "").prefix(game.puzzle.length)) }
         if let data = defaults.data(forKey:"stats"),let restored = try? JSONDecoder().decode(PlayStatistics.self,from:data) { stats = restored }
     }
     func saveSettings() { defaults.set(commutative,forKey:"commutative");defaults.set(strategy.rawValue,forKey:"strategy");defaults.set(useAnimations,forKey:"animations") }

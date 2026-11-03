@@ -10,7 +10,7 @@ struct HomeView: View {
             LazyVGrid(columns:columns,spacing:18) {
                 homeCard("每日一题","同一天，同一道 10 格挑战。","sun.max",prominent:true) { model.start(daily:true,length:10,difficulty:.any) }
                 homeCard("随机一题","从本地题库里，遇见一道新题。","shuffle") { model.start(length:10,difficulty:.any) }
-                homeCard("按难度挑战","选择简单、普通或困难。","dial.medium") { model.destination = .game;if model.game == nil { model.start() } }
+                homeCard("按难度挑战","选择简单、普通或困难。","dial.medium") { model.showDifficulty = true }
                 homeCard("自定义出题","写下一个等式，分享给朋友。","square.and.pencil") { model.openEditor(.custom) }
                 homeCard("经典 8 格","更短的等式，同样的六次机会。","square.grid.3x2") { model.start(length:8,difficulty:.any) }
                 homeCard("输入分享码","继续朋友发来的一道挑战。","link") { model.openEditor(.share) }
@@ -90,5 +90,22 @@ struct PuzzleEditor: View {
             }
             if !model.note.isEmpty { Text(model.note).font(.system(size:12)).foregroundStyle(model.noteIsError ? Palette.amber:Palette.sage) }
         }.padding(32).frame(width:570).background(Palette.background).foregroundStyle(Palette.ink).onAppear { focused = true }
+    }
+}
+
+struct DifficultyPicker: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment:.leading,spacing:22) {
+            HStack { Text("选择挑战难度").font(.system(size:25,weight:.semibold));Spacer();Button { dismiss() } label: { Image(systemName:"xmark") }.buttonStyle(.plain) }
+            Text("根据运算结构和重复字符分档，选择适合现在的节奏。").font(.system(size:13)).foregroundStyle(Palette.secondary)
+            Picker("等式长度",selection:$model.length) { Text("10 格").tag(10);Text("8 格").tag(8) }.pickerStyle(.segmented).frame(width:190)
+            ForEach([PuzzleDifficulty.easy,.normal,.hard]) { difficulty in
+                Button { model.difficulty = difficulty;dismiss();model.start(difficulty:difficulty) } label: {
+                    HStack { VStack(alignment:.leading,spacing:8) { Text(difficulty.title).font(.system(size:18,weight:.semibold));Text(difficulty == .easy ? "从较直观的运算组合开始。":difficulty == .normal ? "多一些组合，多一点推理。":"尝试更复杂的运算与字符结构。").font(.system(size:12)).foregroundStyle(Palette.secondary) };Spacer();Image(systemName:"arrow.right").foregroundStyle(Palette.sage) }.padding(21).frame(maxWidth:.infinity).background(.white,in:RoundedRectangle(cornerRadius:13)).overlay(RoundedRectangle(cornerRadius:13).stroke(Palette.border))
+                }.buttonStyle(.plain).disabled(model.busy)
+            }
+        }.padding(30).frame(width:480).foregroundStyle(Palette.ink).background(Palette.background)
     }
 }
