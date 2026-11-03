@@ -1048,7 +1048,7 @@ static void demo_tick(void) {
 /* ================================================================ 辅助模式 */
 
 static struct {
-    int len, rows, stage, cursor, in_len;
+    int len, rows, stage, cursor, in_len, commutative, solved;
     const nb_dict *d;
     nb_solver *s;
     uint8_t guess[NB_MAX_ROWS][NB_MAX_LEN], col[NB_MAX_ROWS][NB_MAX_LEN];
@@ -1059,30 +1059,33 @@ static struct {
     uint32_t pick;
 } A;
 
-static void assist_rebuild(void) {
+static void assist_refresh(int fill_input) {
     nb_solver_free(A.s);
     nb_solver_opts o;
-    data_solver_opts(A.len, g_set.strategy, g_set.commutative, &o);
+    data_solver_opts(A.len, g_set.strategy, A.commutative, &o);
     A.s = nb_solver_new(A.d, (nb_strategy)g_set.strategy, &o);
     for (int r = 0; r < A.rows; r++) nb_solver_apply_syms(A.s, A.guess[r], nb_fb_encode(A.col[r], A.len));
     const uint32_t *c;
     A.ncand = nb_solver_candidates(A.s, &c);
     A.nsug = 0;
     A.pick = UINT32_MAX;
-    if (A.ncand) {
+    if (A.ncand && !A.solved) {
         A.pick = nb_solver_choose(A.s);
         A.nsug = g_set.strategy == NB_STRAT_RANDOM ? 0 : nb_solver_suggest(A.s, A.sug, 6);
-        if (A.pick != UINT32_MAX) {
+        if (fill_input && A.pick != UINT32_MAX) {
             memcpy(A.in, nb_dict_syms(A.d, A.pick), (size_t)A.len);
             A.in_len = A.len;
         }
     }
 }
 
+static void assist_rebuild(void) { assist_refresh(1); }
+
 static void assist_start(int len) {
     nb_solver_free(A.s);
     memset(&A, 0, sizeof A);
     A.len = len;
+    A.commutative = g_set.commutative;
     A.d = data_dict(len);
     g_screen = SCR_ASSIST;
     assist_rebuild();
@@ -1099,7 +1102,7 @@ static void draw_assist(void) {
     char text[160];
     snprintf(text, sizeof text, "%d 格  /  %s", A.len, nb_strategy_title(g_set.strategy));
     ui_text(r.x, r.y, r.w, text, COL_TEXT, C_DEFAULT, A_BOLD);
-    ui_text(r.x, r.y + 1, r.w, A.stage == 0 ? "第 1 步：输入猜测，再按 Enter 标记颜色。" : "第 2 步：标记这次猜测得到的颜色反馈。", COL_DIM, C_DEFAULT, 0);
+    ui_text(r.x, r.y + 1, r.w, A.solved ? "已解出。按 N 开始新题，或按 U 修改上一行。" : A.stage == 0 ? "第 1 步：输入猜测，再按 Enter 标记颜色。" : "第 2 步：标记这次猜测得到的颜色反馈。", A.solved ? COL_ACCENT : COL_DIM, C_DEFAULT, 0);
     if (wide || !A.panel) {
         int bx = wide ? r.x + 3 : r.x + (r.w - bw) / 2, by = r.y + 4;
         int first = ui_max(0, A.rows - (A.rows < NB_MAX_ROWS ? 5 : 6));
@@ -1110,7 +1113,7 @@ static void draw_assist(void) {
                 int sym = -1, st = T_EMPTY, hl = 0;
                 if (source < A.rows) {
                     sym = A.guess[source][i]; st = A.col[source][i] == NB_GREEN ? T_GREEN : A.col[source][i] == NB_PURPLE ? T_PURPLE : T_ABSENT;
-                } else if (source == A.rows && A.rows < NB_MAX_ROWS) {
+                } else if (source == A.rows && A.rows < NB_MAX_ROWS && !A.solved) {
                     if (i < A.in_len) { sym = A.in[i]; st = T_PENDING; }
                     if (A.stage == 1) {
                         st = A.cur[i] == NB_GREEN ? T_GREEN : A.cur[i] == NB_PURPLE ? T_PURPLE : T_ABSENT;
@@ -1139,6 +1142,7 @@ static void draw_assist(void) {
         snprintf(text, sizeof text, "剩余 %u 个候选  /  %.2f bit", A.ncand, A.ncand ? log2((double)A.ncand) : 0.0);
         ui_text(x, y + 2, w, text, COL_DIM, C_DEFAULT, 0);
         if (!A.ncand) ui_wrap(x, y + 5, w, 4, "没有符合反馈的等式。请按 U 撤销上一行，检查颜色后重新输入。", COL_WARN, C_DEFAULT, 0, 0);
+        else if (A.solved) ui_wrap(x, y + 5, w, 4, "这道题已完成。可以撤销并核对反馈，也可以开始一段新的辅助记录。", COL_ACCENT, C_DEFAULT, 0, 0);
         else {
             if (A.pick != UINT32_MAX) {
                 char eq[64]; display_idx(A.d, A.pick, eq, sizeof eq);
@@ -1148,14 +1152,25 @@ static void draw_assist(void) {
             if (A.nsug) draw_suggestions(x, y + 6, w, r.y + r.h - y - 6, A.d, A.sug, A.nsug, A.pick);
         }
     }
-    if (A.stage == 1) draw_footer(SW < 78 ? "G/P/B 标色  Enter 确认  Esc 返回"
+    if (A.solved) draw_footer("N 新题   U 修改上一行   V 切页   Esc 菜单");
+    else if (A.stage == 1) draw_footer(SW < 78 ? "G/P/B 标色  Enter 确认  Esc 返回"
         : "G/P/B 标色   空格/点击 切换   ←→ 移动   V 切页   Enter 确认   Esc 返回输入");
     else draw_footer(SW < 78 ? "Enter 标色  U 撤销  V 建议  Esc 返回"
-        : "Enter 标色   Tab 填入推荐   Backspace 删除   U 撤销   V 切页   Esc 菜单");
+        : "Enter 标色   Tab 推荐   Backspace 删除   U 撤销   N 新题   V 切页   Esc 菜单");
 }
 
 static void key_assist(int k) {
     if (k == 'v' || k == 'V') { A.panel = !A.panel; return; }
+    if (k == 'n' || k == 'N') { assist_start(A.len); return; }
+    if ((k == 'u' || k == 'U') && A.rows > 0) {
+        A.rows--;
+        memcpy(A.in, A.guess[A.rows], (size_t)A.len);
+        memcpy(A.cur, A.col[A.rows], (size_t)A.len);
+        A.in_len = A.len; A.solved = 0; A.stage = 1; A.cursor = 0;
+        assist_refresh(0);
+        return;
+    }
+    if (A.solved) { if (k == K_ESC) g_screen = SCR_MENU; return; }
     if (A.stage == 0) {
         if (k == K_ESC) g_screen = SCR_MENU;
         else if (k == K_BS) {
@@ -1163,13 +1178,12 @@ static void key_assist(int k) {
         } else if (k == K_TAB && A.pick != UINT32_MAX) {
             memcpy(A.in, nb_dict_syms(A.d, A.pick), (size_t)A.len);
             A.in_len = A.len;
-        } else if ((k == 'u' || k == 'U') && A.rows > 0) {
-            A.rows--;
-            assist_rebuild();
         } else if (k == K_ENTER) {
             if (A.in_len != A.len) msg(COL_WARN, "还差 %d 个字符", A.len - A.in_len);
             else if (A.rows >= NB_MAX_ROWS) msg(COL_WARN, "行数已满");
-            else {
+            else if (nb_check(A.in, A.len, nb_dict_rules(A.d), NULL, NULL) != NB_OK) {
+                msg(COL_WARN, "%s", nb_strerror(nb_check(A.in, A.len, nb_dict_rules(A.d), NULL, NULL)));
+            } else {
                 A.stage = 1;
                 A.cursor = 0;
                 memset(A.cur, NB_BLACK, sizeof A.cur);
@@ -1194,6 +1208,12 @@ static void key_assist(int k) {
             A.cur[i] = (uint8_t)((A.cur[i] + 1) % 3);
         }
     } else if (k == K_ENTER) {
+        uint32_t remaining = nb_solver_apply_syms(A.s, A.in, nb_fb_encode(A.cur, A.len));
+        if (!remaining) {
+            assist_refresh(0);
+            msg(COL_WARN, "反馈与已有记录矛盾，未提交。请检查颜色或按 Esc 修改等式。");
+            return;
+        }
         memcpy(A.guess[A.rows], A.in, (size_t)A.len);
         memcpy(A.col[A.rows], A.cur, (size_t)A.len);
         A.rows++;
@@ -1201,6 +1221,7 @@ static void key_assist(int k) {
         A.in_len = 0;
         int allg = 1;
         for (int i = 0; i < A.len; i++) allg &= A.cur[i] == NB_GREEN;
+        A.solved = allg;
         if (allg) msg(COL_ACCENT, "恭喜，解出来了！");
         assist_rebuild();
     }

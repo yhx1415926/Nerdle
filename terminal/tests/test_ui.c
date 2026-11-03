@@ -130,6 +130,22 @@ int main(void) {
     uint8_t syms[NB_MAX_LEN];int len=0;assert(nb_share_decode(C.code,syms,&len)==NB_OK&&len==10&&!memcmp(syms,C.syms,10));
     start_random(10,NB_DIFF_HARD);assert(nb_difficulty(G.g.answer,10)==NB_DIFF_HARD);
     G.g.state=NB_LOST;G.reveal_row=-1;key_game('n');assert(G.difficulty==NB_DIFF_HARD);
+    // Assistant rejects illegal equations and contradictory feedback transactionally.
+    assist_start(5);uint32_t total=A.ncand;
+    nb_parse_syms("1+2=4",A.in,5);A.in_len=5;key_assist(K_ENTER);assert(!A.stage&&!A.rows);
+    nb_parse_syms("1+2=3",A.in,5);key_assist(K_ENTER);assert(A.stage==1);
+    memset(A.cur,NB_BLACK,5);key_assist(K_ENTER);
+    assert(A.rows==0&&A.stage==1&&A.ncand==total&&A.in_len==5);
+    uint8_t actual[5];nb_parse_syms("2+2=4",actual,5);
+    nb_fb_decode(nb_feedback(A.in,actual,5),5,A.cur);uint8_t accepted[5];memcpy(accepted,A.cur,5);
+    key_assist(K_ENTER);assert(A.rows==1&&!A.stage&&A.ncand>0&&!A.solved);
+    g_set.commutative=0;key_assist('u');
+    assert(A.rows==0&&A.stage==1&&A.commutative==1&&A.ncand==total&&!memcmp(A.cur,accepted,5));
+    key_assist(K_ESC);assert(A.stage==0);key_assist(K_ENTER);
+    memset(A.cur,NB_GREEN,5);key_assist(K_ENTER);assert(A.solved&&A.rows==1&&A.pick==UINT32_MAX);
+    key_assist(K_ENTER);assert(A.rows==1);key_assist('u');assert(!A.solved&&A.stage==1&&A.rows==0);
+    key_assist('n');assert(!A.rows&&!A.solved&&!A.stage&&A.commutative==0);
+    g_set.commutative=1;assist_start(10);
     // 256-color conversion must preserve each exact palette value and neutral grays.
     static const int levels[]={0,95,135,175,215,255};
     for(int r=0;r<6;r++)for(int g=0;g<6;g++)for(int b=0;b<6;b++) {
