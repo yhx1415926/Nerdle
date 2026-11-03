@@ -140,7 +140,7 @@ static void load_models(int len) {
 
 const nb_dict *data_dict(int len) {
     if (len < NB_MIN_LEN || len > NB_MAX_LEN) return NULL;
-    if (!g_dict[len]) g_dict[len] = nb_dict_build(len, 0, 0);
+    if (!g_dict[len]) g_dict[len] = nb_dict_build(len, 0, 2);
     return g_dict[len];
 }
 
@@ -159,6 +159,7 @@ int data_has_policy(int len) {
 
 void data_solver_opts(int len, int strategy, int commutative, nb_solver_opts *o) {
     nb_solver_opts_default(o, len);
+    o->threads = 2;
     o->commutative = commutative;
     load_models(len);
     if (g_has_curve[len]) o->curve = &g_curve[len];

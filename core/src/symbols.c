@@ -126,6 +126,7 @@ const char *nb_strerror(int code) {
         "文件读写失败",
         "文件格式不对，或与当前题库不匹配",
         "参数错误",
+        "计算已停止",
     };
     return (code >= 0 && code < NB_E_COUNT) ? msg[code] : "未知错误";
 }

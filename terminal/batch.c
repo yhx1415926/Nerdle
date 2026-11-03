@@ -176,7 +176,7 @@ static int cmd_bench(int argc, char **argv) {
         }
         nb_solver_opts o;
         data_solver_opts(len, st, comm, &o);
-        o.threads = opt_int(argc, argv, "--threads", 0);
+        o.threads = opt_int(argc, argv, "--threads", 2);
         if (flag(argc, argv, "--no-book")) o.book = NULL;
         if (st == NB_STRAT_LOOKAHEAD && len >= 9 && !flag(argc, argv, "--full")) o.lookahead_k = 4;
         nb_bench_result r;

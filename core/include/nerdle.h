@@ -91,6 +91,7 @@ enum {
     NB_E_IO,
     NB_E_FORMAT,
     NB_E_ARG,
+    NB_E_CANCELLED,
     NB_E_COUNT
 };
 const char *nb_strerror(int code);
@@ -328,6 +329,11 @@ typedef void (*nb_progress_fn)(void *ctx, uint32_t done, uint32_t total);
 /* 对 answers 中每道题完整对局（不受 max_rows 截断，记录真实步数）。 */
 int nb_bench(const nb_dict *d, nb_strategy s, const nb_solver_opts *o, const uint32_t *answers, uint32_t n,
              nb_bench_result *out, uint32_t *steps_out, nb_progress_fn progress, void *ctx);
+/* cancel 在调用线程检查；非零后各工作线程在下一次猜测前结束。取消返回 NB_E_CANCELLED。 */
+typedef int (*nb_cancel_fn)(void *ctx);
+int nb_bench_interruptible(const nb_dict *d, nb_strategy s, const nb_solver_opts *o,
+             const uint32_t *answers, uint32_t n, nb_bench_result *out, uint32_t *steps_out,
+             nb_progress_fn progress, void *ctx, nb_cancel_fn cancel);
 
 /* 构建开局库：在 root_guesses 个猜测（0 = 全部）中挑第 1 手，前 probes 名作探测池，
  * 再用策略 strat 为第 1 手的每个反馈桶求第 2 手。耗时较长，progress 可为 NULL。 */

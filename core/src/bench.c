@@ -17,12 +17,15 @@ typedef struct {
     nb_progress_fn progress;
     void *pctx;
     volatile uint32_t done;
+    volatile uint32_t cancelled;
+    nb_cancel_fn cancel;
 } bench_ctx;
 
 /* 用求解器完整解一题，返回步数（失败返回 BENCH_MAX_STEPS+1）。 */
-static int play(nb_solver *s, const nb_dict *d, uint32_t answer, int commutative) {
+static int play(nb_solver *s, const nb_dict *d, uint32_t answer, int commutative, bench_ctx *ctx) {
     int steps = 0;
     for (;;) {
+        if (nb_atomic_add(&ctx->cancelled, 0)) return 0;
         uint32_t g = nb_solver_choose(s);
         steps++;
         if (g == NB_NONE) return BENCH_MAX_STEPS + 1;
@@ -38,9 +41,11 @@ static void bench_range(void *ctx, uint32_t b, uint32_t e, int tid) {
     nb_solver *s = c->solvers[tid];
     double t0 = nb_now_ms();
     for (uint32_t i = b; i < e; i++) {
+        if (tid == 0 && c->cancel && c->cancel(c->pctx)) nb_atomic_add(&c->cancelled, 1);
+        if (nb_atomic_add(&c->cancelled, 0)) break;
         nb_solver_reset(s);
         nb_solver_seed(s, c->o->seed ^ ((uint64_t)c->answers[i] * 0x9E3779B97F4A7C15ULL));
-        c->steps[i] = (uint32_t)play(s, c->d, c->answers[i], c->o->commutative);
+        c->steps[i] = (uint32_t)play(s, c->d, c->answers[i], c->o->commutative, c);
     }
     c->ms[tid] += nb_now_ms() - t0;
     uint32_t done = nb_atomic_add(&c->done, e - b);
@@ -49,8 +54,15 @@ static void bench_range(void *ctx, uint32_t b, uint32_t e, int tid) {
 
 int nb_bench(const nb_dict *d, nb_strategy st, const nb_solver_opts *o, const uint32_t *answers, uint32_t n,
              nb_bench_result *out, uint32_t *steps_out, nb_progress_fn progress, void *ctx) {
+    return nb_bench_interruptible(d, st, o, answers, n, out, steps_out, progress, ctx, NULL);
+}
+
+int nb_bench_interruptible(const nb_dict *d, nb_strategy st, const nb_solver_opts *o, const uint32_t *answers,
+             uint32_t n, nb_bench_result *out, uint32_t *steps_out, nb_progress_fn progress, void *ctx,
+             nb_cancel_fn cancel) {
     memset(out, 0, sizeof(*out));
     if (n == 0) return NB_E_ARG;
+    if (cancel && cancel(ctx)) return NB_E_CANCELLED;
     int threads = nb_resolve_threads(o->threads);
     /* 第 1 手对所有题相同：先用多线程算一次，再交给各线程的单线程求解器 */
     uint32_t root = NB_NONE;
@@ -70,6 +82,7 @@ int nb_bench(const nb_dict *d, nb_strategy st, const nb_solver_opts *o, const ui
     c.total = n;
     c.progress = progress;
     c.pctx = ctx;
+    c.cancel = cancel;
     c.steps = steps_out ? steps_out : (uint32_t *)nb_xmalloc((size_t)n * sizeof(uint32_t));
     c.solvers = (nb_solver **)nb_xmalloc((size_t)threads * sizeof(nb_solver *));
     c.ms = (double *)nb_xcalloc((size_t)threads, sizeof(double));
@@ -81,12 +94,21 @@ int nb_bench(const nb_dict *d, nb_strategy st, const nb_solver_opts *o, const ui
     if (chunk > 64) chunk = 64;
     nb_parallel_for(threads, n, chunk, bench_range, &c);
 
+    if (nb_atomic_add(&c.cancelled, 0)) {
+        for (int t = 0; t < threads; t++) nb_solver_free(c.solvers[t]);
+        free(c.solvers); free(c.ms);
+        if (!steps_out) free(c.steps);
+        return NB_E_CANCELLED;
+    }
+
     uint64_t sum = 0, moves = 0;
     int maxr = o->max_rows > 0 && o->max_rows <= NB_MAX_ROWS ? o->max_rows : NB_DEFAULT_ROWS;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t k = c.steps[i];
         moves += k;
         if (k > BENCH_MAX_STEPS) {
+            sum += k;
+            if ((int)k > out->worst) out->worst = (int)k;
             out->fails++;
             out->hist[maxr + 1]++;
             continue;

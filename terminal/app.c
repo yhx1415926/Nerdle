@@ -1238,7 +1238,17 @@ static struct {
     uint32_t prog_done, prog_total;
 } B = {10, 1, 0, 0, {{0}}, {0}, -1, 0, 0};
 
-static const int SAMPLES[] = {500, 2000, 10000, 0};
+static const int SAMPLES[] = {25, 50, 100, 200};
+static int g_bench_cancelled;
+static int bench_cancel(void *ctx) {
+    (void)ctx;
+    int keys[32], n = term_read_keys(keys, 32);
+    for (int i = 0; i < n; i++) {
+        if (keys[i] == K_ESC || keys[i] == 3) g_bench_cancelled = 1;
+        else if (keys[i] == K_RESIZE) screen_resize();
+    }
+    return g_quit || g_bench_cancelled;
+}
 
 static int g_bench_scroll = 0;
 static void draw_bench(void);
@@ -1270,6 +1280,7 @@ static void bench_run(void) {
         ans[j] = t;
     }
     memset(B.have, 0, sizeof B.have);
+    g_bench_cancelled = 0;
     B.running = 1;
     for (int st = 0; st < NB_STRAT_COUNT && !g_quit; st++) {
         if ((st == NB_STRAT_VALUE && !data_has_value(B.len)) || (st == NB_STRAT_POLICY && !data_has_policy(B.len))) continue;
@@ -1278,12 +1289,13 @@ static void bench_run(void) {
         nb_solver_opts o;
         data_solver_opts(B.len, st, g_set.commutative, &o);
         if (st == NB_STRAT_LOOKAHEAD) o.lookahead_k = 4;
-        nb_bench(d, (nb_strategy)st, &o, ans, want, &B.res[st], NULL, bench_progress, NULL);
+        if (nb_bench_interruptible(d, (nb_strategy)st, &o, ans, want, &B.res[st], NULL, bench_progress, NULL, bench_cancel) == NB_E_CANCELLED) break;
         B.have[st] = 1;
     }
     B.running = 0;
     B.current = -1;
     B.done = 1;
+    if (g_bench_cancelled) msg(COL_DIM, "已停止比较，已完成的结果保留。");
     free(ans);
 }
 
@@ -1357,7 +1369,7 @@ static void draw_bench(void) {
         }
     }
     draw_footer(SW < 80 ? "↑↓ 滚动 L/M 选项 Enter 开始 Esc 返回"
-        : B.running ? "运行中 · 当前策略完成后继续下一项" : "Enter 开始   L 长度   M 数量   ↑↓ 滚动   Esc 菜单");
+        : B.running ? "运行中 · Esc 停止（当前一步后生效）" : "Enter 开始   L 长度   M 数量   ↑↓ 滚动   Esc 菜单");
 }
 
 static void key_bench(int k) {
