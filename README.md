@@ -93,17 +93,18 @@ make                     # 生成 ./nerdle（Windows：build.bat，或用 CMake�
 | E1 随机一致候选 | 3.7324 | 9 | 27 | 否 |
 | E2 位置频率 | 3.4601 | 8 | 9 | 否 |
 | E3 最大熵 | 3.3660 | 5 | 0 | 否 |
-| E3' 最大熵·仅候选 | 3.3544 | 8 | 4 | 否 |
-| E4 期望步数 | **3.3258** | 5 | 0 | 是 |
+| E3' 最大熵·仅候选 | 3.3545 | 8 | 4 | 否 |
+| E4 期望步数 | **3.3252** | 5 | 0 | 是 |
+| E5 两步前瞻 | **3.3252** | 5 | 0 | 是 |
 | E8 最大桶最小 | 3.4101 | 5 | 0 | 否 |
 
-E5 在 10 格上的基准没有跑完，暂缺。原始数据见 `docs/data/bench8.json` 与 `docs/data/bench10.json`。
+以上七种经典策略均已完成；E4 与 E5 的平均数相同，但个别题目的路径不同。原始数据见 `docs/data/bench8.json` 与 `docs/data/bench10.json`。
 
 复现命令：
 
 ```sh
 ./terminal/nerdle --batch bench --len 8 --sample 0 --strategy all
-./terminal/nerdle --batch bench --len 10 --sample 10000 --strategy random,freq,entropy,entropy-hard,expected,minimax
+./terminal/nerdle --batch bench --len 10 --sample 10000 --strategy random,freq,entropy,entropy-hard,expected,lookahead,minimax
 ./terminal/nerdle --batch book --len 10        # 重新生成开局库（4 核约 80 秒）
 ```
 
