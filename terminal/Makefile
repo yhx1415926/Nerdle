@@ -30,10 +30,19 @@ $(STAMP):
 	@rm -f .built-*
 	@touch $@
 
+UI_TEST := build/test-ui-$(PLAT)$(if $(filter Windows_NT,$(OS)),.exe,)
+
+$(UI_TEST): tests/test_ui.c app.c common.c term.c $(CORE) $(HDR)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/test_ui.c common.c $(CORE) -o $@ $(LDLIBS)
+
+ui-check: $(UI_TEST)
+	./$(UI_TEST)
+
 check: $(EXE)
 	./$(EXE) --batch selftest
 
 clean:
 	rm -f nerdle nerdle.exe .built-*
 
-.PHONY: check clean
+.PHONY: check ui-check clean

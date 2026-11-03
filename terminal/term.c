@@ -40,6 +40,10 @@ static volatile int g_winch = 0;
 static int g_tty_raw = 0, g_mouse = 0;
 static cell_t *g_scr, *g_prev;
 static int g_full = 1;
+static uint32_t g_canvas_bg = C_DEFAULT;
+#ifdef NERDLE_UI_TEST
+static int g_clipped_writes;
+#endif
 
 static char *g_out;
 static size_t g_out_len, g_out_cap;
@@ -407,6 +411,7 @@ void screen_resize(void) {
 void screen_force_redraw(void) { g_full = 1; }
 
 void screen_clear(uint32_t bg) {
+    g_canvas_bg = bg;
     for (int i = 0; i < SW * SH; i++) {
         cell_t *c = &g_scr[i];
         memset(c, 0, sizeof *c);
@@ -440,15 +445,24 @@ static int rgb_to_16(uint32_t c) {
     return best;
 }
 static int rgb_to_256(uint32_t c) {
-    int r = (int)(c >> 16) & 255, g = (int)(c >> 8) & 255, b = (int)c & 255;
-    if (abs(r - g) < 12 && abs(g - b) < 12) {
-        int avg = (r + g + b) / 3;
-        if (avg < 8) return 16;
-        if (avg > 246) return 231;
-        return 232 + (avg - 8) / 10;
-    }
-    int ri = (r * 5 + 127) / 255, gi = (g * 5 + 127) / 255, bi = (b * 5 + 127) / 255;
-    return 16 + 36 * ri + 6 * gi + bi;
+    /* xterm 色立方的刻度不是线性的 0,51,102...，而是 0,95,135,175,215,255。
+     * 同时比较灰阶，避免低饱和度主题被错误量化成鲜艳的蓝绿或紫色。 */
+    static const int level[] = {0, 95, 135, 175, 215, 255};
+    int rgb[] = {(int)(c >> 16) & 255, (int)(c >> 8) & 255, (int)c & 255};
+    int idx[3] = {0, 0, 0};
+    for (int channel = 0; channel < 3; channel++)
+        for (int i = 1; i < 6; i++)
+            if (abs(rgb[channel] - level[i]) < abs(rgb[channel] - level[idx[channel]])) idx[channel] = i;
+    int dr = rgb[0] - level[idx[0]], dg = rgb[1] - level[idx[1]], db = rgb[2] - level[idx[2]];
+    int cube_distance = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+    int average = (rgb[0] * 3 + rgb[1] * 4 + rgb[2] * 2) / 9;
+    int gray_index = (average - 8 + 5) / 10;
+    if (gray_index < 0) gray_index = 0;
+    if (gray_index > 23) gray_index = 23;
+    int gray = 8 + gray_index * 10;
+    dr = rgb[0] - gray; dg = rgb[1] - gray; db = rgb[2] - gray;
+    int gray_distance = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+    return gray_distance <= cube_distance ? 232 + gray_index : 16 + 36 * idx[0] + 6 * idx[1] + idx[2];
 }
 
 static void emit_sgr(uint32_t fg, uint32_t bg, int attr) {
@@ -545,7 +559,15 @@ int text_width(const char *s) {
 }
 
 void put_cell(int x, int y, const char *bytes, int len, int w, uint32_t fg, uint32_t bg, int attr) {
-    if (x < 0 || y < 0 || y >= SH || x >= SW) return;
+    /* 未指定的背景继承画布，避免边框露出终端原本的背景色。 */
+    if (bg == C_DEFAULT) bg = g_canvas_bg;
+    if (x < 0 || y < 0 || y >= SH || x >= SW) {
+#ifdef NERDLE_UI_TEST
+        if (g_clipped_writes < 3) fprintf(stderr, "clipped (%d,%d), viewport %dx%d\n", x, y, SW, SH);
+        g_clipped_writes++;
+#endif
+        return;
+    }
     if (w == 2 && x + 1 >= SW) {
         bytes = " ";
         len = 1;

@@ -20,6 +20,14 @@
 #include <unistd.h>
 #endif
 
+/* printf 的 %s 宽度按字节计算；终端表格需要按实际显示列数补空格。 */
+static void print_field(const char *text, int width, int right) {
+    int pad = width - text_width(text);
+    if (right && pad > 0) printf("%*s", pad, "");
+    fputs(text, stdout);
+    if (!right && pad > 0) printf("%*s", pad, "");
+}
+
 static const char *opt(int argc, char **argv, const char *name, const char *def) {
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], name)) return i + 1 < argc ? argv[i + 1] : "";
@@ -151,15 +159,16 @@ static int cmd_bench(int argc, char **argv) {
     }
     printf("基准：%d 格，%u 道题（%s），交换律判胜 %s，%d 线程\n", len, n, sample ? "固定种子抽样" : "全部",
            comm ? "开" : "关", nb_default_threads());
-    printf("%-20s %8s %5s %5s  %-34s %10s\n", "策略", "平均步数", "最坏", "失败", "分布 1..6", "毫秒/局");
+    print_field("策略", 24, 0); print_field("平均步数", 10, 1); print_field("最坏", 7, 1);
+    print_field("失败", 7, 1); printf("  "); print_field("分布 1..6", 34, 0); print_field("毫秒/局", 11, 1); printf("\n");
     if (jf) fprintf(jf, "{\n  \"len\": %d,\n  \"games\": %u,\n  \"seed\": %llu,\n  \"commutative\": %d,\n  \"results\": [", len, n,
                     (unsigned long long)seed, comm);
     uint32_t *steps = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
     for (int i = 0; i < ns; i++) {
         int st = list[i];
         if ((st == NB_STRAT_VALUE && !data_has_value(len)) || (st == NB_STRAT_POLICY && !data_has_policy(len))) {
-            printf("%-20s （没有找到 %s%d.bin，跳过）\n", nb_strategy_title(st), st == NB_STRAT_VALUE ? "value" : "policy",
-                   len);
+            print_field(nb_strategy_title(st), 24, 0);
+            printf(" （没有找到 %s%d.bin，跳过）\n", st == NB_STRAT_VALUE ? "value" : "policy", len);
             continue;
         }
         nb_solver_opts o;
@@ -173,8 +182,9 @@ static int cmd_bench(int argc, char **argv) {
         char dist[128] = "";
         int p = 0;
         for (int k = 1; k <= 6; k++) p += snprintf(dist + p, sizeof dist - (size_t)p, "%s%u", k > 1 ? " " : "", r.hist[k]);
-        printf("%-20s %8.4f %5d %5u  %-34s %10.2f\n", nb_strategy_title(st), r.avg, r.worst, r.fails, dist,
-               r.ms_per_game);
+        print_field(nb_strategy_title(st), 24, 0);
+        printf("%10.4f%7d%7u  ", r.avg, r.worst, r.fails);
+        print_field(dist, 34, 0); printf("%11.2f\n", r.ms_per_game);
         fflush(stdout);
         if (jf) {
             fprintf(jf, "%s\n    {\"strategy\": \"%s\", \"title\": \"%s\", \"avg\": %.6f, \"worst\": %d, \"fails\": %u, "
@@ -312,10 +322,12 @@ static int cmd_suggest(int argc, char **argv) {
     char buf[16];
     nb_format_syms(nb_dict_syms(d, pick), len, buf);
     printf("策略 %s 建议：%s\n", nb_strategy_title(st), buf);
-    printf("  %-12s %8s %7s %8s %6s %s\n", "猜测", "信息量", "猜中率", "期望步数", "最大桶", "候选");
+    printf("  "); print_field("猜测", 14, 0); print_field("信息量", 10, 1); print_field("猜中率", 10, 1);
+    print_field("期望步数", 12, 1); print_field("最大桶", 9, 1); printf("  候选\n");
     for (int i = 0; i < k; i++) {
         nb_format_syms(nb_dict_syms(d, sg[i].guess), len, buf);
-        printf("  %-12s %8.3f %7.3f %8.3f %6u %s\n", buf, sg[i].stats.entropy, sg[i].stats.p_win,
+        printf("  "); print_field(buf, 14, 0);
+        printf("%10.3f%9.1f%%%12.3f%9u  %s\n", sg[i].stats.entropy, 100 * sg[i].stats.p_win,
                sg[i].stats.expected_guesses, sg[i].stats.max_bucket, sg[i].is_candidate ? "是" : "");
     }
     free(sg);
