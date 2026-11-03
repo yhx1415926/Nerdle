@@ -148,6 +148,7 @@ static int cmd_bench(int argc, char **argv) {
         return 2;
     }
     int sample = opt_int(argc, argv, "--sample", len >= 9 ? 10000 : 0);
+    if (sample < 0) { fprintf(stderr, "抽样数不能为负数\n"); return 2; }
     uint64_t seed = (uint64_t)opt_int(argc, argv, "--seed", 2026);
     int comm = opt_int(argc, argv, "--commutative", 1);
     uint32_t n;
@@ -165,6 +166,7 @@ static int cmd_bench(int argc, char **argv) {
     if (jf) fprintf(jf, "{\n  \"len\": %d,\n  \"games\": %u,\n  \"seed\": %llu,\n  \"commutative\": %d,\n  \"results\": [", len, n,
                     (unsigned long long)seed, comm);
     uint32_t *steps = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+    int written = 0;
     for (int i = 0; i < ns; i++) {
         int st = list[i];
         if ((st == NB_STRAT_VALUE && !data_has_value(len)) || (st == NB_STRAT_POLICY && !data_has_policy(len))) {
@@ -190,7 +192,7 @@ static int cmd_bench(int argc, char **argv) {
         if (jf) {
             fprintf(jf, "%s\n    {\"strategy\": \"%s\", \"title\": \"%s\", \"avg\": %.6f, \"worst\": %d, \"fails\": %u, "
                         "\"ms_per_game\": %.4f, \"ms_per_move\": %.4f, \"book\": %s, \"hist\": [",
-                    i ? "," : "", nb_strategy_name(st), nb_strategy_title(st), r.avg, r.worst, r.fails, r.ms_per_game,
+                    written++ ? "," : "", nb_strategy_name(st), nb_strategy_title(st), r.avg, r.worst, r.fails, r.ms_per_game,
                     r.ms_per_move, o.book && o.book_moves ? "true" : "false");
             for (int k = 0; k <= NB_MAX_ROWS + 1; k++) fprintf(jf, "%s%u", k ? "," : "", r.hist[k]);
             fprintf(jf, "]}");

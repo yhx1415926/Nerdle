@@ -246,8 +246,12 @@ void stats_save(void) {
 }
 
 int parse_date(const char *s, int *y, int *m, int *d) {
-    if (sscanf(s, "%d-%d-%d", y, m, d) != 3) return 0;
-    return *y >= 2000 && *y <= 9999 && *m >= 1 && *m <= 12 && *d >= 1 && *d <= 31;
+    if (!s || strlen(s) != 10 || s[4] != '-' || s[7] != '-') return 0;
+    for (int i = 0; i < 10; i++) if (i != 4 && i != 7 && (s[i] < '0' || s[i] > '9')) return 0;
+    if (sscanf(s, "%d-%d-%d", y, m, d) != 3 || *y < 2000 || *y > 9999 || *m < 1 || *m > 12) return 0;
+    static const int days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int limit = days[*m - 1] + (*m == 2 && (*y % 400 == 0 || (*y % 4 == 0 && *y % 100 != 0)));
+    return *d >= 1 && *d <= limit;
 }
 
 void today(int *y, int *m, int *d) {

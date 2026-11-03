@@ -66,6 +66,13 @@ static void inspect(const char *name, int w, int h, int screen) {
     context=name;size_to(w,h);g_screen=screen;verify();snapshot(name);
 }
 int main(void) {
+    int year,month,day;
+    assert(parse_date("2024-02-29",&year,&month,&day));
+    assert(parse_date("2000-02-29",&year,&month,&day));
+    assert(!parse_date("2100-02-29",&year,&month,&day));
+    assert(!parse_date("2026-02-29",&year,&month,&day));
+    assert(!parse_date("2026-11-31",&year,&month,&day));
+    assert(!parse_date("2026-11-03junk",&year,&month,&day));
     data_init("./nerdle");g_set.strategy=NB_STRAT_EXPECTED;g_set.commutative=1;
     size_to(120,40);custom_done("12+35-7=40");assert(C.len==10);
     uint32_t answer=C.answer;
