@@ -383,8 +383,89 @@ static void test_mlp(void) {
     nb_mlp_free(m);
 }
 
-int main(void) {
+
+/* Internal state injection is only used to exercise a precise allocation boundary. */
+void nb_solver_load_state(nb_solver *, const uint32_t *, const nb_fb *, int, const uint32_t *, uint32_t);
+
+static void test_solver_regressions(void) {
+    printf("求解器边界与交换律估值\n");
+    nb_dict *d = nb_dict_build(8, 0, 1);
+    uint8_t syms[NB_MAX_LEN]; nb_parse_syms("10+20=30", syms, NB_MAX_LEN);
+    uint32_t answer = (uint32_t)nb_dict_find(d, syms);
+    nb_solver_opts opts; nb_solver_opts_default(&opts, 8); opts.threads = 1;
+    nb_solver *solver = nb_solver_new(d, NB_STRAT_EXPECTED, &opts);
+    nb_solver_apply(solver, answer, nb_fb_win(8));
+    const uint32_t *ids; uint32_t n = nb_solver_candidates(solver, &ids), probe = UINT32_MAX;
+    CHECK(n >= 2, "交换律等价答案保留多个候选");
+    for (uint32_t g = 0; g < nb_dict_size(d); g++) {
+        if (nb_dict_class(d, g) == nb_dict_class(d, answer)) continue;
+        nb_fb fb = nb_feedback(nb_dict_syms(d, g), nb_dict_syms(d, ids[0]), 8);
+        uint32_t k = 1;
+        for (; k < n; k++) if (nb_feedback(nb_dict_syms(d, g), nb_dict_syms(d, ids[k]), 8) != fb) break;
+        if (k == n) { probe = g; break; }
+    }
+    CHECK(probe != UINT32_MAX, "找到不拆开等价类的探测");
+    if (probe != UINT32_MAX) {
+        float features[NB_ACTION_FEATURES]; nb_action_features(solver, probe, features);
+        CHECK(fabsf(features[8] * 6 - 2) < 1e-5f, "等价候选下一次可全部猜中，不应按 1.5 步计值");
+        CHECK(fabs(nb_solver_eval(solver, probe).expected_guesses - 2) < 1e-6, "E4 配置统计识别单一等价类");
+        CHECK(fabs(nb_guess_eval(d, probe, ids, n, 1).expected_guesses - 2) < 1e-6, "独立统计与求解器一致");
+    }
+    nb_solver_free(solver); nb_dict_free(d);
+    d = nb_dict_build(9, 0, 1); nb_solver_opts_default(&opts, 9);
+    opts.threads = 1; opts.sample_size = 8; opts.refine_top = 1; opts.pool_size = 1;
+    solver = nb_solver_new(d, NB_STRAT_ENTROPY_HARD, &opts);
+    uint32_t *subset = malloc(20000 * sizeof(uint32_t));
+    for (uint32_t i = 0; i < 20000; i++) subset[i] = i;
+    nb_solver_load_state(solver, NULL, NULL, 0, subset, 20000);
+    nb_suggestion suggestion;
+    CHECK(nb_solver_suggest(solver, &suggestion, 1) == 1 && suggestion.guess < 20000,
+        "恰好 20000 个候选时猜测池容量正确，困难策略仍只选候选");
+    free(subset); nb_solver_free(solver); nb_dict_free(d);
+}
+
+static void test_model_regressions(void) {
+    printf("模型、曲线与分享码输入验证\n");
+    unsigned char blob[128] = {0};
+    memcpy(blob, "NBMLP1\0\0", 8);
+    uint32_t layers = 1, dims[2] = {1, 1};
+    memcpy(blob + 8, &layers, 4); memcpy(blob + 12, dims, 8);
+    float values[] = {0, 1e-6f, 2, 0, 1, 0};
+    memcpy(blob + 20, values, sizeof values);
+    size_t bytes = 20 + sizeof values;
+    nb_mlp *model = nb_mlp_from_memory(blob, bytes);
+    float x = 1e-6f;
+    CHECK(model && fabsf(nb_mlp_eval(model, &x) - 2) < 1e-6f, "1e-6 标准差与 Python 的标准化一致");
+    nb_dict *d = nb_dict_build(5, 0, 1); nb_solver_opts opts; nb_solver_opts_default(&opts, 5); opts.value = model;
+    CHECK(nb_solver_new(d, NB_STRAT_VALUE, &opts) == NULL, "不接受输入维度错误的价值网络");
+    nb_dict_free(d); nb_mlp_free(model);
+    CHECK(!nb_mlp_from_memory(NULL, 0), "空模型被拒绝");
+    CHECK(!nb_mlp_from_memory(blob, bytes - 1), "截断模型被拒绝");
+    CHECK(!nb_mlp_from_memory(blob, bytes + 1), "模型末尾多余字节被拒绝");
+    values[1] = 0; memcpy(blob + 20, values, sizeof values);
+    CHECK(!nb_mlp_from_memory(blob, bytes), "零标准差被拒绝");
+    values[1] = 1; values[2] = NAN; memcpy(blob + 20, values, sizeof values);
+    CHECK(!nb_mlp_from_memory(blob, bytes), "非有限权重被拒绝");
+    nb_curve curve; nb_curve_default(&curve);
+    FILE *f = fopen("invalid-curve.txt", "w");
+    if (f) { fputs("0 1\n1 nan\n", f); fclose(f); }
+    CHECK(nb_curve_load(&curve, "invalid-curve.txt") == NB_E_FORMAT, "NaN 曲线被拒绝");
+    f = fopen("invalid-curve.txt", "w"); if (f) { fputs("0 2\n1 1\n", f); fclose(f); }
+    CHECK(nb_curve_load(&curve, "invalid-curve.txt") == NB_E_FORMAT, "递减曲线被拒绝");
+    remove("invalid-curve.txt");
+    uint8_t syms[NB_MAX_LEN], out[NB_MAX_LEN]; nb_parse_syms("12+35-7=40", syms, 10);
+    char code[16], extra[32]; int length; nb_share_encode(syms, 10, code);
+    snprintf(extra, sizeof extra, "%sEXTRA", code);
+    CHECK(nb_share_decode(extra, out, &length) == NB_E_FORMAT, "分享码不能忽略多余字符");
+}
+
+int main(int argc, char **argv) {
     printf("libnerdle %s 单元测试（%d 线程）\n", nb_version(), nb_default_threads());
+    if (argc > 1 && !strcmp(argv[1], "--regressions")) {
+        test_solver_regressions(); test_model_regressions();
+        printf("通过 %d，失败 %d\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     test_counts();
     test_bruteforce();
     test_rules();
@@ -394,6 +475,8 @@ int main(void) {
     test_game();
     test_share_pick();
     test_mlp();
+    test_solver_regressions();
+    test_model_regressions();
     test_solver();
     test_book_and_replay();
     printf("\n通过 %d，失败 %d\n", g_pass, g_fail);

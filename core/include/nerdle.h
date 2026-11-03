@@ -268,13 +268,15 @@ void nb_solver_free(nb_solver *s);
 void nb_solver_reset(nb_solver *s);
 void nb_solver_seed(nb_solver *s, uint64_t seed); /* 重设随机数（基准中每题独立、可复现） */
 nb_strategy nb_solver_strategy(const nb_solver *s);
+/* 当前候选、交换律设置及 f 曲线下的统计，与策略实际评分保持一致。 */
+nb_guess_stats nb_solver_eval(nb_solver *s, uint32_t guess);
 /* 记录一步。guess 为题库编号。返回剩余候选数。 */
 uint32_t nb_solver_apply(nb_solver *s, uint32_t guess, nb_fb fb);
 /* 记录一步（猜测不在题库中时使用，如放宽规则）。 */
 uint32_t nb_solver_apply_syms(nb_solver *s, const uint8_t *guess, nb_fb fb);
 uint32_t nb_solver_candidates(const nb_solver *s, const uint32_t **ids);
 int nb_solver_rows(const nb_solver *s);
-/* 给出最多 k 条建议，按策略排序；返回条数。第一条即策略的选择。 */
+/* 给出最多 k 条按评分排序的建议。choose 会优先考虑开局库、残局和最后机会，可能选择不同的首条。 */
 int nb_solver_suggest(nb_solver *s, nb_suggestion *out, int k);
 /* 只要策略的选择（比 suggest 快：可走开局库、残局精确解）。 */
 uint32_t nb_solver_choose(nb_solver *s);

@@ -146,7 +146,7 @@ int nb_replay_json(const nb_dict *d, nb_strategy st, const nb_solver_opts *o, ui
         uint32_t g = nb_solver_choose(s);
         if (g == NB_NONE) break;
         int k = st == NB_STRAT_RANDOM ? 0 : nb_solver_suggest(s, sg, top_k);
-        nb_guess_stats gs = nb_guess_eval(d, g, cands, n, o->commutative);
+        nb_guess_stats gs = nb_solver_eval(s, g);
         uint32_t nbk = nb_partition(d, g, cands, n, o->commutative, hist);
         uint32_t *sizes = (uint32_t *)nb_xmalloc((size_t)(nbk ? nbk : 1) * sizeof(uint32_t));
         uint32_t m = 0;

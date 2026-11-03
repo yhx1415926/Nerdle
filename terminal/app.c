@@ -856,7 +856,7 @@ static void demo_step(void) {
         return;
     }
     D.nsug[r] = D.strategy == NB_STRAT_RANDOM ? 0 : nb_solver_suggest(D.s, D.sug[r], 6);
-    D.st[r] = nb_guess_eval(D.d, g, c, n, g_set.commutative);
+    D.st[r] = nb_solver_eval(D.s, g);
     uint32_t *hist = (uint32_t *)calloc((size_t)nb_pow3(D.len), sizeof(uint32_t));
     uint32_t nb = nb_partition(D.d, g, c, n, g_set.commutative, hist);
     nb_fb fb = nb_feedback(nb_dict_syms(D.d, g), nb_dict_syms(D.d, D.answer), D.len);

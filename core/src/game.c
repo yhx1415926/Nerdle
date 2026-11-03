@@ -117,6 +117,8 @@ int nb_share_decode(const char *code, uint8_t *syms, int *len) {
         n++;
     }
     if (n != 10) return NB_E_FORMAT;
+    while (*code == ' ' || *code == '-') code++;
+    if (*code || (v >> 48)) return NB_E_FORMAT;
     uint64_t payload = v >> 5;
     if ((v & 31u) != share_checksum(payload)) return NB_E_FORMAT;
     int l = (int)((payload >> 40) & 7u) + NB_MIN_LEN;

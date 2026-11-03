@@ -27,6 +27,7 @@ static int rd(const unsigned char **p, const unsigned char *end, void *dst, size
 }
 
 nb_mlp *nb_mlp_from_memory(const void *data, size_t size) {
+    if (!data || size < 20) return NULL;
     const unsigned char *p = (const unsigned char *)data, *end = p + size;
     char magic[8];
     if (!rd(&p, end, magic, 8) || memcmp(magic, "NBMLP1\0\0", 8) != 0) return NULL;
@@ -43,6 +44,7 @@ nb_mlp *nb_mlp_from_memory(const void *data, size_t size) {
         }
         m->dims[i] = (int)v;
     }
+    if (m->dims[L] != 1) { free(m); return NULL; }
     total += 2 * (size_t)m->dims[0];
     for (int i = 0; i < m->layers; i++) total += (size_t)m->dims[i] * m->dims[i + 1] + m->dims[i + 1];
     total += 2;
@@ -52,6 +54,11 @@ nb_mlp *nb_mlp_from_memory(const void *data, size_t size) {
         free(m);
         return NULL;
     }
+    if (p != end) { nb_mlp_free(m); return NULL; }
+    for (size_t i = 0; i < total; i++)
+        if (!isfinite(m->blob[i])) { nb_mlp_free(m); return NULL; }
+    for (int i = 0; i < m->dims[0]; i++)
+        if (m->blob[m->dims[0] + i] <= 0) { nb_mlp_free(m); return NULL; }
     float *q = m->blob;
     m->mean = q;
     q += m->dims[0];
@@ -96,7 +103,7 @@ int nb_mlp_inputs(const nb_mlp *m) { return m->dims[0]; }
 
 float nb_mlp_eval(const nb_mlp *m, const float *x) {
     float a[MLP_MAX_DIM], b[MLP_MAX_DIM];
-    for (int i = 0; i < m->dims[0]; i++) a[i] = (x[i] - m->mean[i]) / (m->std[i] > 1e-6f ? m->std[i] : 1.0f);
+    for (int i = 0; i < m->dims[0]; i++) a[i] = (x[i] - m->mean[i]) / fmaxf(m->std[i], 1e-6f);
     float *in = a, *out = b;
     for (int l = 0; l < m->layers; l++) {
         int ni = m->dims[l], no = m->dims[l + 1];
@@ -210,6 +217,7 @@ int nb_curve_load(nb_curve *c, const char *path) {
         if (line[0] == '#') continue;
         float x, y;
         if (sscanf(line, "%f %f", &x, &y) == 2 && t.points < 64) {
+            if (!isfinite(x) || !isfinite(y) || x < 0 || y < 1) { fclose(f); return NB_E_FORMAT; }
             t.x[t.points] = x;
             t.y[t.points] = y;
             t.points++;
@@ -218,7 +226,7 @@ int nb_curve_load(nb_curve *c, const char *path) {
     fclose(f);
     if (t.points < 2) return NB_E_FORMAT;
     for (int i = 1; i < t.points; i++)
-        if (t.x[i] <= t.x[i - 1]) return NB_E_FORMAT;
+        if (t.x[i] <= t.x[i - 1] || t.y[i] < t.y[i - 1]) return NB_E_FORMAT;
     *c = t;
     return NB_OK;
 }

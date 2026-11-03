@@ -123,6 +123,7 @@ static int strategies_from(const char *spec, int *list) {
             fprintf(stderr, "未知策略：%s\n", t);
             return -1;
         }
+        if (n >= NB_STRAT_COUNT) { fprintf(stderr, "策略数量过多\n"); return -1; }
         list[n++] = s;
     }
     return n;
@@ -157,8 +158,8 @@ static int cmd_bench(int argc, char **argv) {
         fprintf(stderr, "无法写入 %s\n", json);
         return 1;
     }
-    printf("基准：%d 格，%u 道题（%s），交换律判胜 %s，%d 线程\n", len, n, sample ? "固定种子抽样" : "全部",
-           comm ? "开" : "关", nb_default_threads());
+    printf("基准：%d 格，%u 道题（%s），交换律判胜 %s\n", len, n, sample ? "固定种子抽样" : "全部",
+           comm ? "开" : "关");
     print_field("策略", 24, 0); print_field("平均步数", 10, 1); print_field("最坏", 7, 1);
     print_field("失败", 7, 1); printf("  "); print_field("分布 1..6", 34, 0); print_field("毫秒/局", 11, 1); printf("\n");
     if (jf) fprintf(jf, "{\n  \"len\": %d,\n  \"games\": %u,\n  \"seed\": %llu,\n  \"commutative\": %d,\n  \"results\": [", len, n,

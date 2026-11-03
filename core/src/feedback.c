@@ -24,6 +24,17 @@ nb_guess_stats nb_guess_eval(const nb_dict *d, uint32_t guess, const uint32_t *c
     uint32_t *hist = (uint32_t *)nb_xmalloc((size_t)nb_pow3(d->len) * sizeof(uint32_t));
     st.buckets = nb_partition(d, guess, cands, n, commutative, hist);
     nb_fb win = nb_fb_win(d->len);
+    uint32_t *classes = NULL;
+    if (commutative) {
+        classes = (uint32_t *)nb_xcalloc((size_t)nb_pow3(d->len), sizeof(uint32_t));
+        uint32_t gc = d->cls[guess];
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t a = cands[k], cls = d->cls[a];
+            nb_fb code = cls == gc ? win : nb_fb_calc(nb_dsyms(d, guess), nb_dsyms(d, a), d->len);
+            if (!classes[code]) classes[code] = cls + 1;
+            else if (classes[code] != cls + 1) classes[code] = NB_NONE;
+        }
+    }
     nb_curve curve;
     nb_curve_default(&curve);
     double H = 0, rest = 0, eg = 0;
@@ -36,12 +47,13 @@ nb_guess_stats nb_guess_eval(const nb_dict *d, uint32_t guess, const uint32_t *c
         if ((nb_fb)c == win) st.p_win = p;
         else {
             rest += p * h;
-            eg += p * nb_curve_eval(&curve, h);
+            eg += p * (classes && classes[c] != NB_NONE ? 1.0 : nb_curve_eval(&curve, h));
         }
     }
     st.entropy = H;
     st.expected_rest = rest;
     st.expected_guesses = 1 + eg;
+    free(classes);
     free(hist);
     return st;
 }
