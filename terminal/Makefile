@@ -5,7 +5,8 @@
 
 CC      ?= cc
 CFLAGS  ?= -O2
-CFLAGS  += -std=c11 -D_GNU_SOURCE -Wall -Wextra -I../core/include
+# override：make CFLAGS=-g 时也保留必需选项
+override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -I../core/include
 LDLIBS  += -lm
 
 ifeq ($(OS),Windows_NT)
@@ -31,6 +32,14 @@ $(STAMP):
 	@touch $@
 
 UI_TEST := build/test-ui-$(PLAT)$(if $(filter Windows_NT,$(OS)),.exe,)
+INPUT_TEST := build/test-input-$(PLAT)$(if $(filter Windows_NT,$(OS)),.exe,)
+
+$(INPUT_TEST): tests/test_input.c term.c term.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/test_input.c -o $@ $(LDLIBS)
+
+input-check: $(INPUT_TEST)
+	./$(INPUT_TEST)
 
 $(UI_TEST): tests/test_ui.c app.c common.c term.c $(CORE) $(HDR)
 	@mkdir -p $(dir $@)
@@ -44,5 +53,6 @@ check: $(EXE)
 
 clean:
 	rm -f nerdle nerdle.exe .built-*
+	rm -rf build
 
-.PHONY: check ui-check clean
+.PHONY: check ui-check input-check clean

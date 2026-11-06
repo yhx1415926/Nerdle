@@ -16,6 +16,22 @@ struct PlayStatistics: Codable {
     var best = 0
     var hints = 0
     var distribution = [Int](repeating:0,count:7)
+
+    mutating func normalize() {
+        var seen = Set<UUID>()
+        completed = completed.filter { seen.insert($0).inserted }
+        won = min(max(0,won),completed.count)
+        best = min(max(0,best),won)
+        streak = min(max(0,streak),best)
+        hints = min(max(0,hints),completed.count)
+        var remaining = won
+        distribution = (0...6).map { index in
+            guard index > 0,index < distribution.count else { return 0 }
+            let count = min(max(0,distribution[index]),remaining)
+            remaining -= count
+            return count
+        }
+    }
 }
 enum EditorMode: String, Identifiable { case custom, share;var id: String { rawValue } }
 
@@ -26,11 +42,14 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     @Published var note = ""
     @Published var noteIsError = false
     @Published var game: GameSession?
-    @Published var input = "" { didSet { defaults.set(input,forKey:"draft") } }
+    @Published var input = "" {
+        didSet { inputCursor = min(inputCursor,input.count);defaults.set(input,forKey:"draft") }
+    }
+    @Published var inputCursor = 0
     @Published var hint: String?
     @Published var assets: [Int:AssetStatus] = [:]
-    @Published var length = 10
-    @Published var difficulty: PuzzleDifficulty = .any
+    @Published var length = 10 { didSet { defaults.set(length,forKey:"length") } }
+    @Published var difficulty: PuzzleDifficulty = .any { didSet { defaults.set(difficulty.rawValue,forKey:"difficulty") } }
     @Published var strategy: Strategy = .expected
     @Published var commutative = true
     @Published var useAnimations = true
@@ -56,39 +75,69 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     @Published var benchmarkSample = 50
     @Published var benchmarkStrategies: Set<Strategy> = [.frequency,.expected]
     @Published var stats = PlayStatistics()
+    @Published var history: [GameSession] = []
     @Published var learningLength = 8
     var operation: Task<Void,Never>?
     var playback: Task<Void,Never>?
     var benchTask: Task<Void,Never>?
+    private var activityID: UUID?
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if defaults.object(forKey:"commutative") != nil { commutative = defaults.bool(forKey:"commutative") }
         if defaults.object(forKey:"animations") != nil { useAnimations = defaults.bool(forKey:"animations") }
+        let savedLength = defaults.integer(forKey:"length")
+        length = (5...10).contains(savedLength) ? savedLength : 10
+        difficulty = PuzzleDifficulty(rawValue:defaults.integer(forKey:"difficulty")) ?? .any
         strategy = defaults.object(forKey:"strategy") == nil ? .expected : Strategy(rawValue:defaults.integer(forKey:"strategy")) ?? .expected
-        if let data = defaults.data(forKey:"game"),let restored = try? JSONDecoder().decode(GameSession.self,from:data) { game = restored }
-        if let game, game.status == .playing { input = String((defaults.string(forKey:"draft") ?? "").prefix(game.puzzle.length)) }
-        if let data = defaults.data(forKey:"stats"),let restored = try? JSONDecoder().decode(PlayStatistics.self,from:data) { stats = restored }
+        if let data = defaults.data(forKey:"game") {
+            do { game = try NerdleEngine.restored(JSONDecoder().decode(GameSession.self,from:data)) }
+            catch { note = "上次对局存档无法恢复，可以开始一道新题。";noteIsError = true }
+        }
+        if let game,game.status == .playing {
+            let draft = Self.normalizedInput(defaults.string(forKey:"draft") ?? "")
+            if draft.count <= game.puzzle.length,draft.allSatisfy({ "0123456789+-*/=".contains($0) }) { input = draft;inputCursor = draft.count }
+        }
+        if let data = defaults.data(forKey:"stats"),var restored = try? JSONDecoder().decode(PlayStatistics.self,from:data) { restored.normalize();stats = restored }
+        if let data = defaults.data(forKey:"history"),let saved = try? JSONDecoder().decode([GameSession].self,from:data) {
+            var seen = Set<UUID>()
+            history = Array(saved.compactMap { try? NerdleEngine.restored($0) }.filter { $0.status != .playing && seen.insert($0.puzzle.id).inserted }.prefix(50))
+        }
+        if let game,game.status != .playing { record(game) }
     }
-    func saveSettings() { defaults.set(commutative,forKey:"commutative");defaults.set(strategy.rawValue,forKey:"strategy");defaults.set(useAnimations,forKey:"animations") }
+    func saveSettings() { defaults.set(commutative,forKey:"commutative");defaults.set(strategy.rawValue,forKey:"strategy");defaults.set(useAnimations,forKey:"animations");defaults.set(length,forKey:"length");defaults.set(difficulty.rawValue,forKey:"difficulty") }
     func saveGame() { defaults.set(try? JSONEncoder().encode(game),forKey:"game") }
     func message(_ text: String, error: Bool = false) { note = text;noteIsError = error }
-    func run(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return };busy = true;note = ""
-        operation = Task { defer { busy = false };do { try await action() } catch is CancellationError {} catch { message(error.localizedDescription,error:true) } }
+    func run(clearMessage: Bool = true, _ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy,!benchmarkRunning else { message("正在完成当前操作，请稍后重试。",error:true);return }
+        let id = UUID();activityID = id;busy = true
+        if clearMessage { note = "";noteIsError = false }
+        operation = Task {
+            defer { if activityID == id { busy = false;activityID = nil;operation = nil } }
+            do { try Task.checkCancellation();try await action() }
+            catch is CancellationError {} catch { message(error.localizedDescription,error:true) }
+        }
     }
-    func warm() { run { self.assets[10] = try await self.engine.status(10);self.assets[8] = try await self.engine.status(8) } }
+    func warm(lengths: [Int] = [10,8]) {
+        guard !busy,!benchmarkRunning,lengths.contains(where: { assets[$0] == nil }) else { return }
+        // Preparing assets is automatic startup work; keep any save-recovery warning visible.
+        run(clearMessage:false) {
+            for length in lengths where self.assets[length] == nil {
+                self.assets[length] = try await self.engine.status(length)
+            }
+        }
+    }
     func available(_ strategy: Strategy, length: Int? = nil) -> Bool {
         let length = length ?? self.length
         return strategy == .value ? assets[length]?.value ?? false : strategy == .policy ? assets[length]?.policy ?? false : true
     }
     func start(daily: Bool = false, length: Int? = nil, difficulty: PuzzleDifficulty? = nil) {
-        let size = length ?? self.length;let level = difficulty ?? self.difficulty
+        let size = length ?? self.length;let level = difficulty ?? self.difficulty;let commutative = commutative
         run { let puzzle: Puzzle
-            if daily { puzzle = try await self.engine.daily(length:size,commutative:self.commutative) } else { puzzle = try await self.engine.random(length:size,difficulty:level,commutative:self.commutative) };self.play(puzzle) }
+            if daily { puzzle = try await self.engine.daily(length:size,commutative:commutative) } else { puzzle = try await self.engine.random(length:size,difficulty:level,commutative:commutative) };self.play(puzzle) }
     }
-    func play(_ puzzle: Puzzle) { game = GameSession(puzzle:puzzle);input = "";hint = nil;createdPuzzle = nil;officialLink = nil;destination = .game;note = "";saveGame() }
-    func openEditor(_ mode: EditorMode) { note = "";editorText = "";editorError = "";createdPuzzle = nil;officialLink = nil;editor = mode }
+    func play(_ puzzle: Puzzle) { game = GameSession(puzzle:puzzle);input = "";inputCursor = 0;hint = nil;length = puzzle.length;difficulty = puzzle.difficulty;createdPuzzle = nil;officialLink = nil;destination = .game;note = "";saveGame() }
+    func openEditor(_ mode: EditorMode) { guard !busy,!benchmarkRunning else { message("正在完成当前操作，请稍后重试。",error:true);return };note = "";editorText = "";editorError = "";createdPuzzle = nil;officialLink = nil;editor = mode }
     func createPuzzle() {
         let text = editorText, mode = editor
         run { do { let p: Puzzle
@@ -98,11 +147,55 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     }
     func key(_ text: String) {
         guard !busy,let game,game.status == .playing else { return }
-        if text == "delete" { if !input.isEmpty { input.removeLast() };note = "";return }
-        if text == "enter" { submit();return }
-        for c in text { let mapped: Character = c == "×" || c == "x" || c == "X" ? "*" : c == "÷" || c == ":" ? "/" : c == "−" ? "-" : c
-            if "0123456789+-*/=".contains(mapped),input.count < game.puzzle.length { input.append(mapped);note = "" }
+        switch text {
+        case "left": setInputCursor(inputCursor-1)
+        case "right": setInputCursor(inputCursor+1)
+        case "home": setInputCursor(0)
+        case "end": setInputCursor(input.count)
+        case "clear": input = "";inputCursor = 0;note = ""
+        case "delete":
+            guard inputCursor > 0 else { return }
+            let next = inputCursor-1
+            input.remove(at:input.index(input.startIndex,offsetBy:next));inputCursor = next;note = ""
+        case "forwardDelete":
+            guard inputCursor < input.count else { return }
+            input.remove(at:input.index(input.startIndex,offsetBy:inputCursor));note = ""
+        case "enter": submit()
+        case "paste": pasteInput()
+        default:
+            let normalized = Self.normalizedInput(text)
+            guard !normalized.isEmpty,normalized.allSatisfy({ "0123456789+-*/=".contains($0) }) else { return }
+            guard input.count+normalized.count <= game.puzzle.length else { message("已填满 \(game.puzzle.length) 格，请先删除要修改的字符。",error:true);return }
+            let next = inputCursor+normalized.count
+            input.insert(contentsOf:normalized,at:input.index(input.startIndex,offsetBy:inputCursor));inputCursor = next;note = ""
         }
+    }
+    func setInputCursor(_ index: Int) { inputCursor = min(max(0,index),input.count) }
+    static func normalizedInput(_ text: String) -> String {
+        String(text.compactMap { c -> Character? in
+            if c.isWhitespace { return nil }
+            switch c {
+            case "×","x","X","＊": return "*"
+            case "÷",":","／": return "/"
+            case "−","－": return "-"
+            case "＋": return "+"
+            case "＝": return "="
+            default:
+                if let digit = c.wholeNumberValue,(0...9).contains(digit) { return Character(String(digit)) }
+                return c
+            }
+        })
+    }
+    func pasteInput() {
+        guard let text = NSPasteboard.general.string(forType:.string) else { message("剪贴板里没有可粘贴的等式。",error:true);return }
+        pasteInput(text)
+    }
+    func pasteInput(_ text: String) {
+        guard !busy,let game,game.status == .playing else { return }
+        let normalized = Self.normalizedInput(text)
+        guard !normalized.isEmpty,normalized.allSatisfy({ "0123456789+-*/=".contains($0) }) else { message("只能粘贴数字、四则运算符和等号。",error:true);return }
+        guard normalized.count <= game.puzzle.length else { message("这道题最多 \(game.puzzle.length) 格；粘贴内容有 \(normalized.count) 个字符。",error:true);return }
+        input = normalized;inputCursor = input.count;message("已粘贴，可继续编辑后提交")
     }
     func submit() {
         guard let game else { return };let text = input
@@ -112,7 +205,13 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         }
     }
     func record(_ game: GameSession) {
-        guard game.status != .playing,!stats.completed.contains(game.puzzle.id) else { return }
+        guard game.status != .playing else { return }
+        if !history.contains(where: { $0.puzzle.id == game.puzzle.id }) {
+            history.insert(game,at:0);history = Array(history.prefix(50))
+            defaults.set(try? JSONEncoder().encode(history),forKey:"history")
+        }
+        guard !stats.completed.contains(game.puzzle.id) else { return }
+        stats.normalize()
         stats.completed.append(game.puzzle.id)
         if game.usedHint { stats.hints += 1 }
         if game.status == .won { stats.won += 1;stats.streak += 1;stats.best = max(stats.best,stats.streak);stats.distribution[min(6,game.rows.count)] += 1 } else { stats.streak = 0 }
@@ -122,19 +221,23 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         guard var game,game.status == .playing else { return };let selected = available(strategy,length:game.puzzle.length) ? strategy : .expected
         run { let text = try await self.engine.hint(game,strategy:selected);game.usedHint = true;self.game = game;self.hint = text;self.saveGame() }
     }
-    func useHint() { if let hint { input = hint;self.hint = nil } }
+    func useHint() { guard !busy,game?.status == .playing else { return };if let hint { input = hint;inputCursor = input.count;self.hint = nil } }
     func copy(_ text: String) { NSPasteboard.general.clearContents();NSPasteboard.general.setString(text,forType:.string);message("已复制") }
     func scoreText() -> String {
         guard let game else { return "" }
-        return "Nerdle \(game.puzzle.length) · \(game.status == .won ? String(game.rows.count):"X")/6\(game.usedHint ? " · 使用提示":"")\n" + game.rows.map { $0.colors.map { ["⬜","🟪","🟩"][$0] }.joined() }.joined(separator:"\n") + "\n" + game.puzzle.shareCode
+        return "Nerdle \(game.puzzle.length) · \(game.status == .won ? String(game.rows.count):"X")/6\(game.usedHint ? " · 使用提示":"")\n" + game.rows.map { $0.colors.map { ["⬜","🟪","🟩"][min(2,max(0,$0))] }.joined() }.joined(separator:"\n") + "\n" + game.puzzle.shareCode
     }
     func startDemo(puzzle: Puzzle? = nil) {
-        stopPlayback();let old = demo?.token
-        run { if let old { await self.engine.close(old) }
+        guard !autoplay else { message("请先暂停当前演示。",error:true);return }
+        let old = demo?.token,length = length,commutative = commutative,strategy = strategy
+        run {
             let p: Puzzle
-            if let puzzle { p = puzzle } else { p = try await self.engine.random(length:self.length,commutative:self.commutative) }
+            if let puzzle { p = puzzle } else { p = try await self.engine.random(length:length,commutative:commutative) }
             self.assets[p.length] = try await self.engine.status(p.length)
-            self.demo = try await self.engine.demo(puzzle:p,strategy:self.strategy);self.demoSelected = 0;self.destination = .solver;self.reveal = false
+            let selected = self.available(strategy,length:p.length) ? strategy : .expected
+            let replacement = try await self.engine.demo(puzzle:p,strategy:selected)
+            if let old { await self.engine.close(old) }
+            self.demo = replacement;self.demoSelected = 0;self.destination = .solver;self.reveal = false
         }
     }
     func stepDemo() {
@@ -142,28 +245,39 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         run { let updated = try await self.engine.step(token:demo.token);self.demo = updated;self.demoSelected = max(0,updated.moves.count-1) }
     }
     func togglePlayback() {
-        if autoplay { stopPlayback();return };guard let token = demo?.token,!busy else { return };autoplay = true
-        playback = Task { defer { autoplay = false };do {
-            while !Task.isCancelled,let current = demo,!current.done,current.token == token {
-                busy = true;let updated = try await engine.step(token:token);busy = false;demo = updated;demoSelected = max(0,updated.moves.count-1)
-                try await Task.sleep(nanoseconds:850_000_000)
-            }
-        } catch is CancellationError { busy = false } catch { busy = false;message(error.localizedDescription,error:true) } }
+        if autoplay { stopPlayback();return }
+        guard let token = demo?.token,demo?.done == false,!busy,!benchmarkRunning else { return }
+        let id = UUID();activityID = id;autoplay = true;busy = true;note = "";noteIsError = false
+        playback = Task {
+            defer { if activityID == id { busy = false;autoplay = false;activityID = nil;playback = nil } }
+            do {
+                while !Task.isCancelled,let current = demo,!current.done,current.token == token {
+                    let updated = try await engine.step(token:token)
+                    // A finished step stays visible when pausing, keeping the UI in sync with the engine.
+                    guard activityID == id,demo?.token == token else { return }
+                    demo = updated;demoSelected = max(0,updated.moves.count-1)
+                    if updated.done { break }
+                    try await Task.sleep(nanoseconds:850_000_000)
+                }
+            } catch is CancellationError {} catch { message(error.localizedDescription,error:true) }
+        }
     }
-    func stopPlayback() { playback?.cancel();playback = nil;autoplay = false }
+    func stopPlayback() { playback?.cancel();autoplay = false }
     func startAssistant() {
-        let old = assistant?.token
-        run { if let old { await self.engine.close(old) };self.assets[self.length] = try await self.engine.status(self.length)
-            let s = try await self.engine.assistant(length:self.length,strategy:self.strategy,commutative:self.commutative)
+        let old = assistant?.token,length = length,strategy = strategy,commutative = commutative
+        run { self.assets[length] = try await self.engine.status(length)
+            let selected = self.available(strategy,length:length) ? strategy : .expected
+            let s = try await self.engine.assistant(length:length,strategy:selected,commutative:commutative)
+            if let old { await self.engine.close(old) }
             self.assistant = s;self.assistInput = s.recommended ?? "";self.assistColors = Array(repeating:0,count:s.length);self.assistEditing = false;self.assistCursor = 0;self.destination = .assistant
         }
     }
     func editAssist() {
-        guard let assistant else { return }
+        guard !busy,let assistant,!assistant.solved else { return }
         do { _ = try NerdleEngine.symbols(assistInput,length:assistant.length);assistEditing = true;assistCursor = 0;assistColors = Array(repeating:0,count:assistant.length);note = "" }
         catch { message(error.localizedDescription,error:true) }
     }
-    func color(_ value: Int) { guard assistCursor < assistColors.count else { return };assistColors[assistCursor] = value;assistCursor = min(assistCursor+1,assistColors.count-1) }
+    func color(_ value: Int) { guard !busy,assistColors.indices.contains(assistCursor),(0...2).contains(value) else { return };assistColors[assistCursor] = value;assistCursor = min(assistCursor+1,assistColors.count-1) }
     func submitFeedback() {
         guard let assistant else { return };let input = assistInput,colors = assistColors
         run { let s = try await self.engine.feedback(token:assistant.token,equation:input,colors:colors);self.assistant = s;self.assistInput = s.recommended ?? "";self.assistColors = Array(repeating:0,count:s.length);self.assistEditing = false;self.assistCursor = 0 }
@@ -175,14 +289,16 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         }
     }
     func runBenchmark() {
-        guard !benchmarkRunning,!busy else { return };benchmarkRunning = true;benchmark = [];benchmarkProgress = 0;benchmarkLabel = "正在准备…"
+        guard !benchmarkRunning,!busy else { return }
         let length = length,count = benchmarkSample,commutative = commutative,strategies = Strategy.allCases.filter { benchmarkStrategies.contains($0) && available($0) }
+        guard !strategies.isEmpty else { message("请先选择当前长度可用的策略。",error:true);return }
+        benchmarkRunning = true;benchmark = [];benchmarkProgress = 0;benchmarkLabel = "正在准备…"
         let receiver = self
-        benchTask = Task { defer { benchmarkRunning = false };do {
+        benchTask = Task { defer { benchmarkRunning = false;benchTask = nil };do {
             benchmark = try await engine.benchmark(length:length,count:count,strategies:strategies,commutative:commutative) { progress in await receiver.receive(progress) };benchmarkLabel = "比较完成"
-        } catch is CancellationError { benchmarkLabel = "已停止，已完成的结果保留" } catch { message(error.localizedDescription,error:true) } }
+        } catch is CancellationError { benchmarkLabel = "已停止，已完成的结果保留" } catch { benchmarkLabel = "比较未完成";message(error.localizedDescription,error:true) } }
     }
-    func receive(_ progress: BenchmarkProgress) { benchmark = progress.results;benchmarkProgress = Double(progress.finished)/Double(progress.total);benchmarkLabel = "\(progress.strategy.code) \(progress.strategy.title) · \(progress.finished)/\(progress.total)" }
+    func receive(_ progress: BenchmarkProgress) { benchmark = progress.results;benchmarkProgress = progress.total > 0 ? min(1,max(0,Double(progress.finished)/Double(progress.total))) : 0;benchmarkLabel = "\(progress.strategy.code) \(progress.strategy.title) · \(progress.finished)/\(progress.total)" }
     func cancelBenchmark() { benchTask?.cancel();benchmarkLabel = "正在停止当前一步…" }
     func export<T:Encodable>(_ value: T, name: String) {
         let panel = NSSavePanel();panel.allowedContentTypes = [.json];panel.nameFieldStringValue = name

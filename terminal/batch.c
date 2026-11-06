@@ -43,6 +43,13 @@ static int opt_int(int argc, char **argv, const char *name, int def) {
     return v && *v ? atoi(v) : def;
 }
 
+/* 取题库；长度不合法时给出说明（以前只返回 2，什么都不打印）。 */
+static const nb_dict *need_dict(int len) {
+    const nb_dict *d = data_dict(len);
+    if (!d) fprintf(stderr, "--len 必须是 %d–%d，收到 %d\n", NB_MIN_LEN, NB_MAX_LEN, len);
+    return d;
+}
+
 static void progress(void *ctx, uint32_t done, uint32_t total) {
     (void)ctx;
     if (isatty(fileno(stderr))) fprintf(stderr, "\r  进度 %u/%u (%.0f%%)   ", done, total, 100.0 * done / total);
@@ -139,7 +146,7 @@ static void print_strategies(void) {
 
 static int cmd_bench(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     int list[NB_STRAT_COUNT];
     int ns = strategies_from(opt(argc, argv, "--strategy", "all"), list);
@@ -212,7 +219,7 @@ static int cmd_bench(int argc, char **argv) {
 
 static int cmd_book(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     int st = nb_strategy_from_name(opt(argc, argv, "--strategy", "expected"));
     if (st < 0) {
@@ -249,7 +256,7 @@ static int cmd_book(int argc, char **argv) {
 
 static int cmd_replay(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     int st = nb_strategy_from_name(opt(argc, argv, "--strategy", "expected"));
     if (st < 0) {
@@ -277,7 +284,7 @@ static int cmd_replay(int argc, char **argv) {
 
 static int cmd_suggest(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     int st = nb_strategy_from_name(opt(argc, argv, "--strategy", "expected"));
     if (st < 0) {
@@ -359,7 +366,7 @@ static void print_row(const uint8_t *g, nb_fb fb, int len, int color) {
 
 static int cmd_play(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     uint32_t ans;
     int e = pick_answer(argc, argv, d, &ans);
@@ -443,12 +450,15 @@ static int cmd_selftest(void) {
 
 static int cmd_daily(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     int y, m, dd;
     const char *dy = opt(argc, argv, "--date", NULL);
     if (dy) {
-        if (!parse_date(dy, &y, &m, &dd)) return 2;
+        if (!parse_date(dy, &y, &m, &dd)) {
+            fprintf(stderr, "日期无效：%s（格式 YYYY-MM-DD，且须是真实存在的日期）\n", dy);
+            return 2;
+        }
     } else today(&y, &m, &dd);
     char code[16];
     nb_share_encode(nb_dict_syms(d, nb_pick_daily(d, y, m, dd)), len, code);
@@ -458,7 +468,7 @@ static int cmd_daily(int argc, char **argv) {
 
 static int cmd_dict(int argc, char **argv) {
     int len = opt_int(argc, argv, "--len", 10);
-    const nb_dict *d = data_dict(len);
+    const nb_dict *d = need_dict(len);
     if (!d) return 2;
     printf("%d 格：%u 个等式，%u 个交换律等价类\n", len, nb_dict_size(d), nb_dict_class_count(d));
     const char *dump = opt(argc, argv, "--dump", NULL);

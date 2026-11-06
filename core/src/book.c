@@ -175,6 +175,10 @@ nb_book *nb_book_build(const nb_dict *d, nb_strategy strat, const nb_solver_opts
     ro.refine_top = probes;
     ro.book = NULL;
     nb_solver *rs = nb_solver_new(d, NB_STRAT_EXPECTED, &ro);
+    if (!rs) { /* 例如传入了输入维度不对的模型 */
+        nb_book_free(b);
+        return NULL;
+    }
     nb_suggestion *top = (nb_suggestion *)nb_xmalloc((size_t)probes * sizeof(nb_suggestion));
     int got = nb_solver_suggest(rs, top, (int)probes);
     nb_solver_free(rs);
@@ -190,8 +194,15 @@ nb_book *nb_book_build(const nb_dict *d, nb_strategy strat, const nb_solver_opts
     if (strat != NB_STRAT_EXPECTED) {
         nb_solver_opts ao = ro;
         ao.book = b; /* 用刚得到的探测池；此时条目为空 */
+        /* 只借探测池，不走库里的第 1 手：否则 choose 在第 0 行直接返回 E4 的 root，
+         * 其它策略的开局库就永远沿用 E4 的第 1 手。 */
+        ao.book_moves = 0;
         ao.pool_size = o->pool_size ? b->nprobes : 0;
         nb_solver *alt = nb_solver_new(d, strat, &ao);
+        if (!alt) {
+            nb_book_free(b);
+            return NULL;
+        }
         b->root = nb_solver_choose(alt);
         nb_solver_free(alt);
     }

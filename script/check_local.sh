@@ -20,9 +20,16 @@ cancel_check() {
   "${CC:-cc}" -O2 -std=c11 -D_GNU_SOURCE -Icore/include core/tests/test_cancel.c core/src/*.c -lm -lpthread -o "$OUT/cancel-check" && "$OUT/cancel-check"
 }
 step terminal make -C terminal -j 1
+step terminal-input make -C terminal -j 1 input-check
+step terminal-layout make -C terminal -j 1 ui-check
+step core-input make -C core -j 1 test-input
 step cancellation cancel_check
 if [[ "$(uname -s)" == Darwin && -f macOS/Package.swift ]]; then
-  step native swift test --package-path macOS --disable-sandbox -j 1 --filter CriticalFlowTests
+  CACHE="$ROOT/macOS/.build/cache"
+  mkdir -p "$CACHE/modules" "$CACHE/packages"
+  export CLANG_MODULE_CACHE_PATH="$CACHE/modules"
+  export SWIFTPM_MODULECACHE_OVERRIDE="$CACHE/modules"
+  step native swift test --package-path macOS --disable-sandbox --cache-path "$CACHE/packages" -j 1
 fi
 printf 'Report: %s\n' "$SUMMARY"
 [[ "$FAILURES" == 0 ]]

@@ -28,7 +28,10 @@ enum {
     K_END,
     K_DEL,
     K_F1,
-    K_RESIZE
+    K_RESIZE,
+    K_PASTE_BEGIN,
+    K_PASTE_END,
+    K_CLEAR = 21 /* Ctrl-U */
 };
 
 /* 鼠标左键按下编码为 K_MOUSE | (y << 12) | x */

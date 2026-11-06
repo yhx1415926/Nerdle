@@ -400,13 +400,14 @@ static void draw_input(void) {
     ui_text(field.x + 2 + used, field.y + 1, 1, "_", COL_ACCENT, COL_EMPTY, A_BOLD);
     const char *note = g_msg[0] && term_now_ms() < g_msg_until ? g_msg : "输入后按 Enter 继续";
     ui_wrap(r.x + 3, r.y + 10, r.w - 6, 3, note, note == g_msg ? g_msg_col : COL_DIM, COL_PANEL, 0, 0);
-    draw_footer(SW < 70 ? "Enter 确认   Esc 返回   BS 删除" : "Enter 确认   Esc 返回   Backspace 删除");
+    draw_footer(SW < 70 ? "Enter 确认  Esc 返回  Ctrl-U 清空" : "Enter 确认   Esc 返回   Backspace 删除   Ctrl-U 清空");
 }
 
 static void key_input(int k) {
     size_t n = strlen(g_in.text);
     if (k == K_ESC) g_screen = g_in.back;
     else if (k == K_ENTER) g_in.done(g_in.text);
+    else if (k == K_CLEAR) { g_in.text[0] = 0; g_msg[0] = 0; }
     else if (k == K_BS) {
         if (n) g_in.text[n - 1] = 0;
         g_msg[0] = 0;
@@ -773,7 +774,8 @@ static void key_game(int k) {
         }
         return;
     }
-    if (k == K_BS) {
+    if (k == K_CLEAR) { G.in_len = 0; g_msg[0] = 0; }
+    else if (k == K_BS) {
         if (G.in_len) G.in_len--;
         g_msg[0] = 0;
     } else if (k == K_ENTER) game_submit();
@@ -1173,6 +1175,7 @@ static void key_assist(int k) {
     if (A.solved) { if (k == K_ESC) g_screen = SCR_MENU; return; }
     if (A.stage == 0) {
         if (k == K_ESC) g_screen = SCR_MENU;
+        else if (k == K_CLEAR) { A.in_len = 0; g_msg[0] = 0; }
         else if (k == K_BS) {
             if (A.in_len) A.in_len--;
         } else if (k == K_TAB && A.pick != UINT32_MAX) {
@@ -1519,7 +1522,7 @@ static void draw_help(void) {
         "辅助模式\n"
         "先输入猜测并按 Enter，再用 G / P / B 标记绿、紫、灰。可以点击格子切换颜色，或用方向键移动。U 撤销上一行，Tab 填入推荐，V 切换棋盘与建议。\n\n"
         "常用按键\n"
-        "游戏中 Enter 提交、Backspace 删除、Tab 提示、P 复制题码。Esc 回菜单，R 继续上局；结算后 N 再来一题、R 看回放、C 复制成绩。复制使用 OSC 52，需要终端支持。\n\n"
+        "游戏中 Enter 提交、Backspace 删除、Ctrl-U 清空输入、Tab 提示、P 复制题码。支持粘贴 × ÷ −；支持括号粘贴的终端不会自动提交。Esc 回菜单，R 继续上局；结算后 N 再来一题、R 看回放、C 复制成绩。复制使用 OSC 52，需要终端支持。\n\n"
         "批处理\n"
         "nerdle --batch help 查看题库、建议、基准测试与回放导出命令。";
     ui_rect r = ui_center(104, ui_available_h());
@@ -1780,7 +1783,19 @@ static void draw(void) {
     }
 }
 
+static int g_pasting;
 static void dispatch(int k) {
+    if (k == K_PASTE_BEGIN) { g_pasting = 1; return; }
+    if (k == K_PASTE_END) { g_pasting = 0; return; }
+    if (g_pasting) {
+        /* Pasting fills a draft only; newlines and shortcut letters cannot
+         * submit a guess, leave the page, or trigger another action. */
+        if (k < 32 || k >= 127) return;
+        if (g_screen != SCR_INPUT &&
+            !(g_screen == SCR_GAME && G.g.state == NB_PLAYING) &&
+            !(g_screen == SCR_ASSIST && A.stage == 0 && !A.solved)) return;
+        if (g_screen != SCR_INPUT && nb_sym_from_char((char)k) < 0) return;
+    }
     if (k == 3) { /* Ctrl-C */
         g_quit = 1;
         return;

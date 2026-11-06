@@ -66,11 +66,10 @@ int nb_bench_interruptible(const nb_dict *d, nb_strategy st, const nb_solver_opt
     int threads = nb_resolve_threads(o->threads);
     /* 第 1 手对所有题相同：先用多线程算一次，再交给各线程的单线程求解器 */
     uint32_t root = NB_NONE;
-    if (st != NB_STRAT_RANDOM && !(o->book && o->book_moves)) {
-        nb_solver *rs = nb_solver_new(d, st, o);
-        root = nb_solver_choose(rs);
-        nb_solver_free(rs);
-    }
+    nb_solver *rs = nb_solver_new(d, st, o);
+    if (!rs) return NB_E_ARG; /* 例如模型维度不对：后面每个线程的求解器也会创建失败 */
+    if (st != NB_STRAT_RANDOM && !(o->book && o->book_moves)) root = nb_solver_choose(rs);
+    nb_solver_free(rs);
     nb_solver_opts so = *o;
     so.threads = 1;
     bench_ctx c;
@@ -149,9 +148,14 @@ static int cmp_desc(const void *a, const void *b) {
 int nb_replay_json(const nb_dict *d, nb_strategy st, const nb_solver_opts *o, uint32_t answer, int top_k,
                    const char *path) {
     if (answer >= d->n) return -NB_E_ARG;
-    FILE *f = fopen(path, "w");
-    if (!f) return -NB_E_IO;
+    /* 先建求解器再开文件：参数无效时既不崩溃，也不留下半截 JSON。 */
     nb_solver *s = nb_solver_new(d, st, o);
+    if (!s) return -NB_E_ARG;
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        nb_solver_free(s);
+        return -NB_E_IO;
+    }
     if (top_k < 1) top_k = 1;
     if (top_k > 50) top_k = 50;
     nb_suggestion *sg = (nb_suggestion *)nb_xmalloc((size_t)top_k * sizeof(nb_suggestion));

@@ -55,7 +55,10 @@ def until(text, seconds=10):
 try:
     read(1.5);assert '自定义出题' in screen.text,(len(raw),repr(bytes(raw[:500])),repr(screen.pending),screen.text)
     send(b'4');assert '输入后按 Enter' in screen.text,screen.text
-    send(b'12+35-7=41\r',.6);assert '等式不成立' in screen.text,screen.text
+    send(b'999\x15');assert '999' not in screen.text,screen.text
+    send(('\x1b[200~12+35−7=41\r\n\x1b[201~').encode(),.2)
+    assert '输入后按 Enter' in screen.text and '12+35-7=41' in screen.text,screen.text
+    send(b'\r',.6);assert '等式不成立' in screen.text,screen.text
     send(b'\x7f0\r',.6);assert '等式校验通过' in screen.text,screen.text
     m=re.search(r'NB-[0-9A-Z]{10}',screen.text);assert m,screen.text
     code=m.group()
@@ -65,12 +68,14 @@ try:
     send(b'5');send(code.encode()+b'\r',.3);assert '分享码' in screen.text and '已输入 0/10' in screen.text,screen.text
     send(b'\x1b');send(b'3');send(b'3',.5);assert '困难' in screen.text,screen.text
     send(b'\x1b');send(b'7');send(b'1');send(b'4',.1);until('空格')
-    send(b' ',1.5);send(b'\t');assert '期望信息' in screen.text,screen.text
+    send(b' ',.1);until('已走 1 步',30)
+    send(b'\t');assert '期望信息' in screen.text,screen.text
     send(b'\x1b');send(b'7');send(b'2');send(b'1',.1);until('第 1 步')
     send(b'\r');assert '第 2 步' in screen.text,screen.text
     send(b'g');send(b'\x1b');send(b'\x1b');send(b'7');send(b'4');assert '交换律' in screen.text,screen.text
     send(b'\x1b');send(b'7');send(b'5');assert '胜率' in screen.text,screen.text
-    send(b'\x1b');send(b'7');send(b'6');send(b'\x1b[6~');assert '规则与帮助' in screen.text,screen.text
+    send(b'\x1b');send(b'7');send(b'6');send(b'\x1b[',.02);send(b'6~')
+    assert '规则与帮助' in screen.text,screen.text
     send(b'\x1b');send(b'q');_,status=os.waitpid(pid,0)
     assert status==0
     assert b'38;2;' not in raw and b'48;2;' not in raw and b'38;5;' not in raw and b'48;5;' not in raw,'--color none was overwritten'

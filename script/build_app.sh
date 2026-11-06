@@ -4,13 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${NERDLE_APP_CONFIG:-release}"
 JOBS="${NERDLE_BUILD_JOBS:-1}"
+DEBUG_INFO="${NERDLE_DEBUG_INFO:-none}"
 OUT="${NERDLE_APP_OUTPUT:-$ROOT/dist/Nerdle.app}"
 CACHE="${NERDLE_SWIFT_CACHE:-$ROOT/macOS/.build/cache}"
 mkdir -p "$CACHE/modules" "$CACHE/packages"
 export CLANG_MODULE_CACHE_PATH="$CACHE/modules"
 export SWIFTPM_MODULECACHE_OVERRIDE="$CACHE/modules"
 export MACOSX_DEPLOYMENT_TARGET=14.0
-swift build --package-path "$ROOT/macOS" --disable-sandbox --cache-path "$CACHE/packages" -c "$CONFIG" -j "$JOBS" --product NerdleApp
+swift build --package-path "$ROOT/macOS" --disable-sandbox --cache-path "$CACHE/packages" -debug-info-format "$DEBUG_INFO" -c "$CONFIG" -j "$JOBS" --product NerdleApp
 BIN="$(swift build --package-path "$ROOT/macOS" --disable-sandbox --cache-path "$CACHE/packages" -c "$CONFIG" --show-bin-path)"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/Data" "$OUT/Contents/Resources/Reports"
 cp "$BIN/NerdleApp" "$OUT/Contents/MacOS/NerdleApp"

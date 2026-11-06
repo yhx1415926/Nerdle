@@ -35,9 +35,13 @@ def _lib_path() -> Path:
 
 
 def _load() -> C.CDLL:
+    """加载共享库；先让 make 做一次增量构建，避免改了 C 源码后仍加载旧库。"""
     path = _lib_path()
-    if not path.exists():
+    try:
         subprocess.run(["make", "-C", str(CORE), "-s"], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        if not path.exists():  # 没有 make（如 Windows）且库也不存在：无法继续
+            raise
     return C.CDLL(str(path))
 
 

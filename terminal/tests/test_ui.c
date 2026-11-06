@@ -77,6 +77,15 @@ int main(void) {
     size_to(120,40);custom_done("12+35-7=40");assert(C.len==10);
     uint32_t answer=C.answer;
     start_game(10,answer,"10 格 · 每日一题");
+    // Bracketed paste edits a draft without submitting or activating shortcuts.
+    dispatch(K_PASTE_BEGIN);
+    const char *paste="12+35-7=40\np";
+    for(const char *p=paste;*p;p++) dispatch(*p=='\n'?K_ENTER:*p);
+    dispatch(K_PASTE_END);
+    assert(G.in_len==10&&G.g.rows==0&&g_screen==SCR_GAME);
+    dispatch(K_CLEAR);assert(G.in_len==0);
+    open_input("输入分享码","",SCR_MENU,share_done);
+    key_input('N');key_input('B');key_input(K_CLEAR);assert(!g_in.text[0]);
     demo_start(10,answer);demo_step();D.reveal_start=term_now_ms()-2000;
     assist_start(10);
     g_stats.played=42;g_stats.won=37;g_stats.streak=6;g_stats.best_streak=8;
@@ -139,6 +148,7 @@ int main(void) {
     G.g.state=NB_LOST;G.reveal_row=-1;key_game('n');assert(G.difficulty==NB_DIFF_HARD);
     // Assistant rejects illegal equations and contradictory feedback transactionally.
     assist_start(5);uint32_t total=A.ncand;
+    key_assist(K_CLEAR);assert(!A.in_len);
     nb_parse_syms("1+2=4",A.in,5);A.in_len=5;key_assist(K_ENTER);assert(!A.stage&&!A.rows);
     nb_parse_syms("1+2=3",A.in,5);key_assist(K_ENTER);assert(A.stage==1);
     memset(A.cur,NB_BLACK,5);key_assist(K_ENTER);

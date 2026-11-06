@@ -424,6 +424,20 @@ static void test_solver_regressions(void) {
     free(subset); nb_solver_free(solver); nb_dict_free(d);
 }
 
+static void test_book_regressions(void) {
+    printf("开局库：非 E4 策略使用自己的第 1 手\n");
+    nb_dict *d = nb_dict_build(6, 0, 2);
+    nb_solver_opts o;
+    nb_solver_opts_default(&o, 6);
+    o.threads = 2;
+    nb_book *b = nb_book_build(d, NB_STRAT_MINIMAX, &o, 0, 64, NULL, NULL);
+    nb_solver *s = nb_solver_new(d, NB_STRAT_MINIMAX, &o);
+    CHECK(b && s && nb_book_first(b) == nb_solver_choose(s), "E8 开局库的第 1 手应等于 E8 自己的选择");
+    nb_solver_free(s);
+    nb_book_free(b);
+    nb_dict_free(d);
+}
+
 static void test_model_regressions(void) {
     printf("模型、曲线与分享码输入验证\n");
     unsigned char blob[128] = {0};
@@ -438,6 +452,16 @@ static void test_model_regressions(void) {
     CHECK(model && fabsf(nb_mlp_eval(model, &x) - 2) < 1e-6f, "1e-6 标准差与 Python 的标准化一致");
     nb_dict *d = nb_dict_build(5, 0, 1); nb_solver_opts opts; nb_solver_opts_default(&opts, 5); opts.value = model;
     CHECK(nb_solver_new(d, NB_STRAT_VALUE, &opts) == NULL, "不接受输入维度错误的价值网络");
+    {   /* 求解器创建失败时，基准、回放与开局库构建应报错而不是崩溃 */
+        uint32_t one = 0; nb_bench_result br;
+        CHECK(nb_bench(d, NB_STRAT_VALUE, &opts, &one, 1, &br, NULL, NULL, NULL) == NB_E_ARG, "错误模型：基准返回参数错误");
+        remove("bad-replay.json");
+        CHECK(nb_replay_json(d, NB_STRAT_VALUE, &opts, 0, 3, "bad-replay.json") == -NB_E_ARG, "错误模型：回放返回参数错误");
+        FILE *probe = fopen("bad-replay.json", "r");
+        CHECK(probe == NULL, "错误模型：回放不留下半截文件");
+        if (probe) { fclose(probe); remove("bad-replay.json"); }
+        CHECK(nb_book_build(d, NB_STRAT_VALUE, &opts, 0, 16, NULL, NULL) == NULL, "错误模型：开局库构建返回 NULL");
+    }
     nb_dict_free(d); nb_mlp_free(model);
     CHECK(!nb_mlp_from_memory(NULL, 0), "空模型被拒绝");
     CHECK(!nb_mlp_from_memory(blob, bytes - 1), "截断模型被拒绝");
@@ -462,7 +486,7 @@ static void test_model_regressions(void) {
 int main(int argc, char **argv) {
     printf("libnerdle %s 单元测试（%d 线程）\n", nb_version(), nb_default_threads());
     if (argc > 1 && !strcmp(argv[1], "--regressions")) {
-        test_solver_regressions(); test_model_regressions();
+        test_solver_regressions(); test_model_regressions(); test_book_regressions();
         printf("通过 %d，失败 %d\n", g_pass, g_fail);
         return g_fail ? 1 : 0;
     }
@@ -477,6 +501,7 @@ int main(int argc, char **argv) {
     test_mlp();
     test_solver_regressions();
     test_model_regressions();
+    test_book_regressions();
     test_solver();
     test_book_and_replay();
     printf("\n通过 %d，失败 %d\n", g_pass, g_fail);

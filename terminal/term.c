@@ -85,6 +85,7 @@ double term_now_ms(void) {
 static HANDLE g_hin, g_hout;
 static DWORD g_in_mode, g_out_mode;
 static UINT g_out_cp, g_in_cp;
+static int g_repeat_key, g_repeats;
 
 static void term_write(const char *s, size_t n) {
     DWORD w;
@@ -149,7 +150,9 @@ static void term_size(int *w, int *h) {
     }
 }
 
-void term_wait_input(int ms) { WaitForSingleObject(g_hin, (DWORD)(ms > 0 ? ms : 0)); }
+void term_wait_input(int ms) {
+    if (!g_repeats) WaitForSingleObject(g_hin, (DWORD)(ms > 0 ? ms : 0));
+}
 
 int term_read_keys(int *keys, int max) {
     int k = 0;
@@ -158,10 +161,12 @@ int term_read_keys(int *keys, int max) {
         g_winch = 0;
         keys[k++] = K_RESIZE;
     }
+    while (g_repeats && k < max) { keys[k++] = g_repeat_key; g_repeats--; }
     while (k < max && GetNumberOfConsoleInputEvents(g_hin, &pending) && pending > 0) {
-        INPUT_RECORD rec[32];
+        INPUT_RECORD rec[1];
         DWORD got = 0;
-        if (!ReadConsoleInputW(g_hin, rec, pending < 32 ? pending : 32, &got)) break;
+        /* Consume one record at a time: one record may contain many repeats. */
+        if (!ReadConsoleInputW(g_hin, rec, 1, &got)) break;
         for (DWORD i = 0; i < got && k < max; i++) {
             if (rec[i].EventType == WINDOW_BUFFER_SIZE_EVENT) {
                 keys[k++] = K_RESIZE;
@@ -203,10 +208,13 @@ int term_read_keys(int *keys, int max) {
                 if (ch > 0 && ch < 128) key = ch;
                 else if (ch == 0x00D7) key = '*';
                 else if (ch == 0x00F7) key = '/';
+                else if (ch == 0x2212) key = '-';
             }
             }
             if (key == K_NONE) continue;
-            for (WORD r = 0; r < (e->wRepeatCount ? e->wRepeatCount : 1) && k < max; r++) keys[k++] = key;
+            g_repeat_key = key;
+            g_repeats = e->wRepeatCount ? e->wRepeatCount : 1;
+            while (g_repeats && k < max) { keys[k++] = key; g_repeats--; }
         }
     }
     return k;
@@ -215,6 +223,12 @@ int term_read_keys(int *keys, int max) {
 #else /* POSIX */
 
 static struct termios g_orig_tio;
+/* Keep unread keys and partial escape/UTF-8 sequences between frames. */
+static unsigned char g_input[4096];
+static size_t g_input_len;
+static double g_input_since;
+static int g_input_waiting;
+#define INPUT_TIMEOUT_MS 60
 
 static void term_write(const char *s, size_t n) {
     while (n > 0) {
@@ -232,7 +246,7 @@ int term_is_tty(void) { return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO); }
 
 void term_close(void) {
     if (!g_tty_raw) return;
-    const char *s = "\x1b[0m\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?7h\x1b[?1049l";
+    const char *s = "\x1b[0m\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?7h\x1b[?1049l";
     term_write(s, strlen(s));
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_tio);
     g_tty_raw = 0;
@@ -270,8 +284,10 @@ int term_open(int mouse) {
     signal(SIGABRT, on_signal);
     g_tty_raw = 1;
     g_mouse = mouse;
+    g_input_len = 0;
+    g_input_waiting = 0;
     atexit(term_close);
-    const char *s = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J";
+    const char *s = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[2J";
     term_write(s, strlen(s));
     if (mouse) {
         const char *m = "\x1b[?1000h\x1b[?1006h";
@@ -293,6 +309,12 @@ static void term_size(int *w, int *h) {
 }
 
 void term_wait_input(int ms) {
+    if (g_input_len) {
+        if (!g_input_waiting) return;
+        int remaining = INPUT_TIMEOUT_MS - (int)(term_now_ms() - g_input_since);
+        if (remaining <= 0) return;
+        if (ms > remaining) ms = remaining;
+    }
     struct pollfd pfd = {STDIN_FILENO, POLLIN, 0};
     poll(&pfd, 1, ms > 0 ? ms : 0);
 }
@@ -310,7 +332,9 @@ static int parse_csi(const unsigned char *b, int n, int *key) {
     if (b[2] == '<') { /* SGR 鼠标：ESC [ < btn ; x ; y M/m */
         int i = 3, v[3] = {0, 0, 0}, f = 0;
         while (i < n && f < 3) {
-            if (b[i] >= '0' && b[i] <= '9') v[f] = v[f] * 10 + (b[i] - '0');
+            if (b[i] >= '0' && b[i] <= '9') {
+                if (v[f] < 10000) v[f] = v[f] * 10 + (b[i] - '0');
+            }
             else if (b[i] == ';') f++;
             else break;
             i++;
@@ -318,13 +342,15 @@ static int parse_csi(const unsigned char *b, int n, int *key) {
         if (i >= n) return 0;
         unsigned char fin = b[i];
         *key = K_NONE;
-        if (fin == 'M' && (v[0] & 3) == 0 && !(v[0] & 32) && !(v[0] & 64) && v[1] > 0 && v[2] > 0)
+        if (f == 2 && fin == 'M' && (v[0] & 3) == 0 && !(v[0] & 32) && !(v[0] & 64) &&
+            v[1] > 0 && v[1] <= 4096 && v[2] > 0 && v[2] <= 4096)
             *key = K_MOUSE | ((v[2] - 1) << 12) | (v[1] - 1);
         return i + 1;
     }
-    int i = 2, num = 0;
+    int i = 2, num = 0, first = 1;
     while (i < n && ((b[i] >= '0' && b[i] <= '9') || b[i] == ';')) {
-        if (b[i] != ';') num = num * 10 + (b[i] - '0');
+        if (b[i] == ';') first = 0;
+        else if (first && num < 10000) num = num * 10 + (b[i] - '0');
         i++;
     }
     if (i >= n) return 0;
@@ -338,39 +364,70 @@ static int parse_csi(const unsigned char *b, int n, int *key) {
     else if (c == 'F') *key = K_END;
     else if (c == '~') {
         *key = num == 5 ? K_PGUP : num == 6 ? K_PGDN : (num == 1 || num == 7) ? K_HOME : (num == 4 || num == 8) ? K_END
-             : num == 3 ? K_DEL : num == 11 ? K_F1 : K_NONE;
+             : num == 3 ? K_DEL : num == 11 ? K_F1 : num == 200 ? K_PASTE_BEGIN : num == 201 ? K_PASTE_END : K_NONE;
     }
     return i + 1;
 }
 
-int term_read_keys(int *keys, int max) {
+/* Decode only as many events as the caller can accept; retain the rest. */
+static int decode_input(int *keys, int max, double now) {
+    if (max <= 0) return 0;
     int k = 0;
-    if (g_winch && k < max) {
-        g_winch = 0;
-        keys[k++] = K_RESIZE;
-    }
-    unsigned char buf[256];
-    ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
-    for (ssize_t i = 0; i < n && k < max; i++) {
-        unsigned char c = buf[i];
+    size_t i = 0;
+    int was_waiting = g_input_waiting;
+    g_input_waiting = 0;
+    while (i < g_input_len && k < max) {
+        unsigned char c = g_input[i];
+        size_t left = g_input_len - i, used = 1;
+        int key = K_NONE, incomplete = 0;
         if (c == 0x1b) {
-            if (i + 1 < n && (buf[i + 1] == '[' || buf[i + 1] == 'O')) {
-                int key, used = parse_csi(buf + i, (int)(n - i), &key);
-                if (used > 0) {
-                    i += used - 1;
-                    if (key != K_NONE) keys[k++] = key;
-                    continue;
-                }
+            if (left == 1) incomplete = 1;
+            else if (g_input[i + 1] == '[' || g_input[i + 1] == 'O') {
+                int parsed = parse_csi(g_input + i, (int)left, &key);
+                if (parsed) used = (size_t)parsed;
+                else incomplete = 1;
+            } else key = K_ESC;
+        } else if (c >= 0xC2 && c <= 0xF4) {
+            size_t width = c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            size_t valid = 1;
+            while (valid < left && valid < width && (g_input[i + valid] & 0xC0) == 0x80) valid++;
+            if (valid == left && left < width) incomplete = 1;
+            else if (valid == width) {
+                used = width;
+                if (c == 0xC3 && g_input[i + 1] == 0x97) key = '*';
+                else if (c == 0xC3 && g_input[i + 1] == 0xB7) key = '/';
+                else if (c == 0xE2 && g_input[i + 1] == 0x88 && g_input[i + 2] == 0x92) key = '-';
             }
-            keys[k++] = K_ESC;
-        } else if (c == 0xC3 && i + 1 < n && (buf[i + 1] == 0x97 || buf[i + 1] == 0xB7)) {
-            keys[k++] = buf[i + 1] == 0x97 ? '*' : '/';
-            i++;
-        } else if (c == '\r' || c == '\n') keys[k++] = K_ENTER;
-        else if (c == 8 || c == 127) keys[k++] = K_BS;
-        else keys[k++] = c;
+        } else if (c == '\r' || c == '\n') key = K_ENTER;
+        else if (c == 8 || c == 127) key = K_BS;
+        else if (c < 128) key = c;
+        if (incomplete) {
+            if (!was_waiting || i > 0) g_input_since = now;
+            if (now - g_input_since < INPUT_TIMEOUT_MS) {
+                g_input_waiting = 1;
+                break;
+            }
+            /* A lone Escape is a key. Discard timed-out incomplete sequences. */
+            key = c == 0x1b && left == 1 ? K_ESC : K_NONE;
+            used = left;
+        }
+        i += used;
+        was_waiting = 0;
+        if (key != K_NONE) keys[k++] = key;
     }
+    if (i) { memmove(g_input, g_input + i, g_input_len - i); g_input_len -= i; }
     return k;
+}
+
+int term_read_keys(int *keys, int max) {
+    if (max <= 0) return 0;
+    int k = 0;
+    if (g_winch) { g_winch = 0; keys[k++] = K_RESIZE; }
+    if (g_input_len < sizeof g_input) {
+        ssize_t n = read(STDIN_FILENO, g_input + g_input_len, sizeof g_input - g_input_len);
+        if (n > 0) g_input_len += (size_t)n;
+    }
+    return k + decode_input(keys + k, max - k, term_now_ms());
 }
 
 #endif

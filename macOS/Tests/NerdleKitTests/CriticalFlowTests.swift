@@ -61,4 +61,52 @@ final class CriticalFlowTests: XCTestCase {
         XCTAssertTrue(url.path.hasSuffix("/6/EOCFd²³"))
         XCTAssertThrowsError(try ProLink.url(response:Data("<html>error</html>".utf8)))
     }
+    func testRestorationRecomputesDerivedStateAndPreservesIdentity() async throws {
+        let engine = NerdleEngine()
+        var game = GameSession(puzzle:try await engine.custom("1+2=3"))
+        let row = FeedbackRow(equation:"2+1=3",colors:[9])
+        game.rows = [row]
+        game.puzzle.shareCode = "damaged"
+        game.usedHint = true
+        let restored = try NerdleEngine.restored(game)
+        XCTAssertEqual(restored.puzzle.id,game.puzzle.id)
+        XCTAssertEqual(restored.rows[0].id,row.id)
+        XCTAssertEqual(restored.rows[0].colors,[1,2,1,2,2])
+        XCTAssertEqual(restored.status,.won)
+        XCTAssertTrue(restored.equivalentWin)
+        XCTAssertTrue(restored.usedHint)
+        let imported = try await engine.imported(restored.puzzle.shareCode)
+        XCTAssertEqual(imported.answer,game.puzzle.answer)
+        do { _ = try await engine.hint(game,strategy:.expected);XCTFail("hint offered after a restored win") } catch {}
+    }
+    func testRestorationRejectsUnsafeLengthsAndImpossibleHistory() async throws {
+        let engine = NerdleEngine()
+        let original = GameSession(puzzle:try await engine.custom("1+2=3"))
+        var damaged = original
+        damaged.puzzle.length = 10
+        XCTAssertThrowsError(try NerdleEngine.restored(damaged))
+        do { _ = try await engine.submit(damaged,equation:"12+34+5=51");XCTFail("mismatched answer length accepted") } catch {}
+        do { _ = try await engine.demo(puzzle:damaged.puzzle,strategy:.expected);XCTFail("invalid demo accepted") } catch {}
+        damaged.puzzle.length = Int.max
+        XCTAssertThrowsError(try NerdleEngine.restored(damaged))
+        damaged = original
+        damaged.rows = [FeedbackRow(equation:"1+2=4",colors:[])]
+        XCTAssertThrowsError(try NerdleEngine.restored(damaged))
+        damaged.rows = [FeedbackRow(equation:"1+2=3",colors:[]),FeedbackRow(equation:"2*2=4",colors:[])]
+        XCTAssertThrowsError(try NerdleEngine.restored(damaged))
+        damaged.rows = Array(repeating:FeedbackRow(equation:"2*2=4",colors:[]),count:7)
+        XCTAssertThrowsError(try NerdleEngine.restored(damaged))
+    }
+    func testSubmissionRepairsStaleSavedStatusAndFeedback() async throws {
+        let engine = NerdleEngine()
+        var game = GameSession(puzzle:try await engine.custom("1+2=3",commutative:false))
+        game.status = .lost
+        game.equivalentWin = true
+        game.rows = [FeedbackRow(equation:"2*2=4",colors:[2,2,2,2,2])]
+        let updated = try await engine.submit(game,equation:"1+2=3")
+        XCTAssertEqual(updated.status,.won)
+        XCTAssertFalse(updated.equivalentWin)
+        XCTAssertEqual(updated.rows.count,2)
+        XCTAssertEqual(updated.rows[0].colors,[0,0,2,2,0])
+    }
 }

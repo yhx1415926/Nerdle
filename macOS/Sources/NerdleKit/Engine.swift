@@ -70,6 +70,7 @@ public actor NerdleEngine {
     private var sessions: [UUID:SolverSession] = [:]
     public init(data: URL = NerdleEngine.dataDirectory()) { self.data = data }
     private func assets(_ length: Int) throws -> Assets {
+        try Task.checkCancellation()
         if let a = dictionaries[length] { return a };let a = try Assets(length:length,data:data);dictionaries[length] = a;return a
     }
     public func status(_ length: Int) throws -> AssetStatus {
@@ -109,23 +110,61 @@ public actor NerdleEngine {
         let error = nb_share_decode(code.trimmingCharacters(in:.whitespacesAndNewlines),&s,&n)
         guard error == NB_OK else { throw NerdleError("题码无效或校验未通过。") };return try custom(Self.ascii(Array(s.prefix(Int(n)))),commutative:commutative)
     }
-    public func submit(_ game: GameSession, equation: String) throws -> GameSession {
-        guard game.status == .playing else { throw NerdleError("本局已结束。") }
-        let s = try Self.symbols(equation,length:game.puzzle.length);let answer = try Self.symbols(game.puzzle.answer)
-        var c = nb_game_config();nb_game_config_default(&c,Int32(s.count));c.commutative = game.puzzle.commutative ? 1:0
-        var native = nb_game();let started = answer.withUnsafeBufferPointer { nb_game_start(&native,&c,$0.baseAddress) }
+    private static func normalizedPuzzle(_ puzzle: Puzzle) throws -> Puzzle {
+        guard (5...10).contains(puzzle.length) else { throw NerdleError("题目长度无效，请重新开始。") }
+        let answer = try symbols(puzzle.answer,length:puzzle.length)
+        var normalized = puzzle
+        normalized.answer = ascii(answer)
+        var code = [CChar](repeating:0,count:16)
+        _ = answer.withUnsafeBufferPointer { nb_share_encode($0.baseAddress,Int32(answer.count),&code) }
+        normalized.shareCode = String(cString:code)
+        return normalized
+    }
+    private static func replay(_ game: GameSession) throws -> (GameSession,nb_game) {
+        var restored = game
+        restored.puzzle = try normalizedPuzzle(game.puzzle)
+        guard game.rows.count <= Int(NB_DEFAULT_ROWS) else { throw NerdleError("对局记录超过允许的步数，请重新开始。") }
+        let answer = try symbols(restored.puzzle.answer,length:restored.puzzle.length)
+        var config = nb_game_config()
+        nb_game_config_default(&config,Int32(answer.count))
+        config.commutative = restored.puzzle.commutative ? 1:0
+        var native = nb_game()
+        let started = answer.withUnsafeBufferPointer { nb_game_start(&native,&config,$0.baseAddress) }
         guard started == NB_OK else { throw NerdleError("无法恢复这道题。") }
-        for row in game.rows { let old = try Self.symbols(row.equation,length:s.count);_ = old.withUnsafeBufferPointer { nb_game_guess(&native,$0.baseAddress,nil) } }
+        restored.rows = []
+        for row in game.rows {
+            let guess = try symbols(row.equation,length:answer.count)
+            var feedback: nb_fb = 0
+            let error = guess.withUnsafeBufferPointer { nb_game_guess(&native,$0.baseAddress,&feedback) }
+            guard error == NB_OK else { throw NerdleError("对局记录包含结束后的猜测，请重新开始。") }
+            var normalized = row
+            normalized.equation = ascii(guess)
+            normalized.colors = colors(feedback,length:answer.count)
+            restored.rows.append(normalized)
+        }
+        restored.status = native.state == NB_WON ? .won : native.state == NB_LOST ? .lost : .playing
+        restored.equivalentWin = native.won_commutative != 0
+        return (restored,native)
+    }
+    /// Validate persisted input before crossing the C boundary; derive feedback and state again.
+    /// This does not construct a dictionary and is safe to use during synchronous app startup.
+    public static func restored(_ game: GameSession) throws -> GameSession { try replay(game).0 }
+    public func submit(_ game: GameSession, equation: String) throws -> GameSession {
+        var (updated,native) = try Self.replay(game)
+        guard updated.status == .playing else { throw NerdleError("本局已结束。") }
+        let s = try Self.symbols(equation,length:updated.puzzle.length)
         var feedback: nb_fb = 0
         let error = s.withUnsafeBufferPointer { nb_game_guess(&native,$0.baseAddress,&feedback) }
         guard error == NB_OK else { throw NerdleError(String(cString:nb_strerror(error))) }
-        var updated = game;updated.rows.append(FeedbackRow(equation:Self.ascii(s),colors:Self.colors(feedback,length:s.count)))
+        updated.rows.append(FeedbackRow(equation:Self.ascii(s),colors:Self.colors(feedback,length:s.count)))
         updated.status = native.state == NB_WON ? .won : native.state == NB_LOST ? .lost : .playing
         updated.equivalentWin = native.won_commutative != 0;return updated
     }
     public func hint(_ game: GameSession, strategy: Strategy) throws -> String {
-        let a = try assets(game.puzzle.length);let solver = try a.solver(strategy,game.puzzle.commutative);defer { nb_solver_free(solver) }
-        for row in game.rows { let s = try Self.symbols(row.equation,length:a.length);_ = s.withUnsafeBufferPointer { nb_solver_apply_syms(solver,$0.baseAddress,Self.feedbackCode(row.colors)) } }
+        let restored = try Self.restored(game)
+        guard restored.status == .playing else { throw NerdleError("本局已结束。") }
+        let a = try assets(restored.puzzle.length);let solver = try a.solver(strategy,restored.puzzle.commutative);defer { nb_solver_free(solver) }
+        for row in restored.rows { let s = try Self.symbols(row.equation,length:a.length);_ = s.withUnsafeBufferPointer { nb_solver_apply_syms(solver,$0.baseAddress,Self.feedbackCode(row.colors)) } }
         let pick = nb_solver_choose(solver);guard pick != UInt32.max else { throw NerdleError("没有可用建议。") };return a.text(pick)
     }
     private func suggestions(_ session: SolverSession) -> [Suggestion] {
@@ -160,7 +199,11 @@ public actor NerdleEngine {
         guard let s = sessions[token] else { throw NerdleError("会话已结束。") };let removed = s.rows.popLast();s.solved = false;try s.rebuild();return (snapshot(token,s),removed)
     }
     public func demo(puzzle: Puzzle, strategy: Strategy) throws -> DemoSnapshot {
-        let token = UUID();let s = try SolverSession(assets(puzzle.length),strategy,puzzle.commutative)
+        let puzzle = try Self.normalizedPuzzle(puzzle)
+        let a = try assets(puzzle.length)
+        let answer = try Self.symbols(puzzle.answer,length:puzzle.length)
+        guard answer.withUnsafeBufferPointer({ nb_dict_find(a.dictionary,$0.baseAddress) }) >= 0 else { throw NerdleError("等式不在本地题库中") }
+        let token = UUID();let s = try SolverSession(a,strategy,puzzle.commutative)
         let snapshot = DemoSnapshot(token:token,puzzle:puzzle,strategy:strategy,moves:[],done:false,won:false);s.demo = snapshot;sessions[token] = s;return snapshot
     }
     public func step(token: UUID) throws -> DemoSnapshot {
@@ -173,6 +216,7 @@ public actor NerdleEngine {
         let stats = nb_solver_eval(s.solver,pick);let ranked = suggestions(s)
         let answerSymbols = try Self.symbols(demo.puzzle.answer,length:a.length)
         let answer = answerSymbols.withUnsafeBufferPointer { nb_dict_find(a.dictionary,$0.baseAddress) }
+        guard answer >= 0 else { throw NerdleError("等式不在本地题库中") }
         let won = pick == UInt32(answer) || (s.commutative && nb_dict_class(a.dictionary,pick) == nb_dict_class(a.dictionary,UInt32(answer)))
         let fb = answerSymbols.withUnsafeBufferPointer { nb_feedback(nb_dict_syms(a.dictionary,pick),$0.baseAddress,Int32(a.length)) }
         let bucketCode = won ? nb_fb_win(Int32(a.length)) : fb

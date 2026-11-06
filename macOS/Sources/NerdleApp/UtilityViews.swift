@@ -7,7 +7,7 @@ struct BenchmarkView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
             PageTitle(title:"策略比较",subtitle:"在同一批小样本题目上，比较不同解题思路。") {
-                HStack { Picker("长度",selection:$model.length) { Text("8 格").tag(8);Text("10 格").tag(10) }.frame(width:95);Picker("数量",selection:$model.benchmarkSample) { ForEach([10,25,50,100],id:\.self) { n in Text("\(n) 题").tag(n) } }.frame(width:105) }.labelsHidden().disabled(model.benchmarkRunning)
+                HStack { Picker("长度",selection:$model.length) { ForEach(5...10,id:\.self) { Text("\($0) 格").tag($0) } }.frame(width:95);Picker("数量",selection:$model.benchmarkSample) { ForEach([10,25,50,100],id:\.self) { n in Text("\(n) 题").tag(n) } }.frame(width:105) }.labelsHidden().disabled(model.benchmarkRunning)
             }
             Paper {
                 VStack(alignment:.leading,spacing:20) {
@@ -64,12 +64,136 @@ struct LearningView: View {
 }
 struct StatisticsView: View {
     @EnvironmentObject var model: AppModel
+    @State private var expanded = Set<UUID>()
+
+    private var distribution: [Int] { (1...6).map { model.stats.distribution[safe:$0] ?? 0 } }
+    private var recordedWins: Int { distribution.reduce(0,+) }
+    private var average: String {
+        guard recordedWins > 0 else { return "—" }
+        let steps = distribution.enumerated().reduce(0) { $0 + ($1.offset+1)*$1.element }
+        return String(format:"%.2f",Double(steps)/Double(recordedWins))
+    }
     var body: some View {
-        let stats = model.stats,total = model.stats.completed.count
+        let stats = model.stats,total = stats.completed.count
         VStack(alignment:.leading,spacing:0) {
-            PageTitle(title:"我的记录",subtitle:"留在这台 Mac 上的每一次推理。") { EmptyView() }
-            Paper { HStack { Metric(title:"完成对局",value:"\(total)");Metric(title:"胜率",value:total == 0 ? "—":String(format:"%.0f%%",Double(stats.won)/Double(total)*100),color:Palette.sage);Metric(title:"当前连胜",value:"\(stats.streak)");Metric(title:"最佳连胜",value:"\(stats.best)") } }
-            Paper { VStack(alignment:.leading,spacing:22) { Text("解出时的步数").font(.system(size:17,weight:.semibold));Chart(1...6,id:\.self) { i in BarMark(x:.value("步数",i),y:.value("对局数",stats.distribution[i])).foregroundStyle(Palette.sage.opacity(0.75)).cornerRadius(6) }.chartYScale(domain:0...max(1,(stats.distribution.max() ?? 0))).frame(height:240);Text("其中 \(stats.hints) 局使用过提示。记录与终端版分别保存，重启应用可继续上局。").font(.system(size:12)).foregroundStyle(Palette.secondary) } }.padding(.top,20)
+            PageTitle(title:"我的记录",subtitle:"回看每一次推理，发现自己的进步。") {
+                Button { model.export(model.history,name:"Nerdle-history.json") } label: {
+                    Label("导出记录",systemImage:"square.and.arrow.up")
+                }.buttonStyle(PrimaryStyle(secondary:true)).disabled(model.history.isEmpty)
+            }
+            Paper {
+                HStack(spacing:24) {
+                    Metric(title:"完成对局",value:total.formatted())
+                    Metric(title:"胜率",value:total == 0 ? "—":String(format:"%.0f%%",Double(stats.won)/Double(total)*100),color:Palette.sage)
+                    Metric(title:"当前连胜",value:"\(stats.streak)")
+                    Metric(title:"最佳连胜",value:"\(stats.best)")
+                }
+            }
+            Paper {
+                VStack(alignment:.leading,spacing:20) {
+                    HStack(alignment:.top) {
+                        VStack(alignment:.leading,spacing:7) {
+                            Text("你的解题节奏").font(.system(size:18,weight:.semibold))
+                            Text("成功解出的对局，通常用了几步？").font(.system(size:12)).foregroundStyle(Palette.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment:.trailing,spacing:4) {
+                            Text(average).font(.system(size:28,weight:.semibold,design:.rounded)).monospacedDigit().foregroundStyle(Palette.sage)
+                            Text("平均解出步数").font(.system(size:10)).foregroundStyle(Palette.secondary)
+                        }
+                    }
+                    if recordedWins == 0 {
+                        HStack(spacing:14) {
+                            Image(systemName:"chart.bar.xaxis").font(.system(size:25)).foregroundStyle(Palette.sage)
+                            VStack(alignment:.leading,spacing:5) {
+                                Text("从第一道解出的题开始").font(.system(size:14,weight:.medium))
+                                Text("步数分布会随着你的对局逐渐填满。").font(.system(size:12)).foregroundStyle(Palette.secondary)
+                            }
+                            Spacer()
+                        }.padding(22).frame(maxWidth:.infinity,alignment:.leading).background(Palette.empty,in:RoundedRectangle(cornerRadius:12))
+                    } else {
+                        VStack(spacing:10) {
+                            ForEach(1...6,id:\.self) { step in
+                                distributionRow(step:step,count:distribution[step-1])
+                            }
+                        }
+                    }
+                    Label("\(stats.hints) 局使用过提示 · 统计保存在这台 Mac",systemImage:"internaldrive")
+                        .font(.system(size:11)).foregroundStyle(Palette.secondary)
+                }
+            }.padding(.top,20)
+            HStack(alignment:.firstTextBaseline) {
+                Text("最近对局").font(.system(size:20,weight:.semibold))
+                Spacer()
+                Text("最新在前 · 最多保留 50 局").font(.system(size:11)).foregroundStyle(Palette.secondary)
+            }.padding(.top,30).padding(.bottom,15)
+            if model.history.isEmpty {
+                Paper {
+                    VStack(spacing:0) {
+                        EmptyState(icon:"clock.arrow.circlepath",title:"让第一局成为起点",detail:"完成对局后，可以在这里展开每一步、分享题码，或看机器如何求解。旧版本的统计会继续保留。")
+                        Button("去选一道题") { model.destination = .home }.buttonStyle(PrimaryStyle()).padding(.bottom,10)
+                    }
+                }
+            } else {
+                LazyVStack(spacing:12) {
+                    ForEach(model.history,id:\.puzzle.id) { game in historyCard(game) }
+                }
+            }
+        }
+    }
+    private func distributionRow(step: Int,count: Int) -> some View {
+        let maximum = max(1,distribution.max() ?? 1)
+        return HStack(spacing:13) {
+            Text("\(step) 步").font(.system(size:12,weight:.medium)).foregroundStyle(Palette.secondary).frame(width:34,alignment:.leading)
+            GeometryReader { proxy in
+                RoundedRectangle(cornerRadius:5).fill(Palette.empty)
+                RoundedRectangle(cornerRadius:5).fill(Palette.sage.opacity(count == maximum ? 1:0.65))
+                    .frame(width:count == 0 ? 0:max(6,proxy.size.width*CGFloat(count)/CGFloat(maximum)))
+            }.frame(height:20)
+            Text(count.formatted()).font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit().frame(width:42,alignment:.trailing)
+        }.accessibilityElement(children:.ignore).accessibilityLabel("\(step) 步解出，\(count) 局")
+    }
+    private func historyCard(_ game: GameSession) -> some View {
+        Paper(padding:20) {
+            DisclosureGroup(isExpanded:Binding(get:{ expanded.contains(game.puzzle.id) },set:{ open in
+                if open { expanded.insert(game.puzzle.id) } else { expanded.remove(game.puzzle.id) }
+            })) {
+                VStack(alignment:.leading,spacing:18) {
+                    Divider().padding(.top,16)
+                    HStack(alignment:.top,spacing:30) {
+                        EquationBoard(length:game.puzzle.length,rows:game.rows,cursor:-1,rowCount:max(1,game.rows.count),size:34)
+                            .padding(.leading,22)
+                        VStack(alignment:.leading,spacing:9) {
+                            Text("本题答案").font(.system(size:11)).foregroundStyle(Palette.secondary)
+                            Text(game.puzzle.answer.equationDisplay).font(.system(size:20,weight:.semibold,design:.monospaced)).textSelection(.enabled)
+                            Text(game.puzzle.commutative ? "接受交换律等价答案":"精确位置判胜").font(.system(size:11)).foregroundStyle(Palette.secondary)
+                            if game.equivalentWin { Chip(text:"通过交换律解出") }
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    HStack(spacing:16) {
+                        Button { model.copy(game.puzzle.shareCode) } label: { Label("复制题码",systemImage:"square.on.square") }
+                            .buttonStyle(PrimaryStyle(secondary:true))
+                        Button { model.startDemo(puzzle:game.puzzle) } label: { Label("分析这道题",systemImage:"sparkles") }
+                            .buttonStyle(PrimaryStyle(secondary:true)).disabled(model.busy || model.benchmarkRunning)
+                        Spacer()
+                        Text(game.puzzle.shareCode).font(.system(size:10,design:.monospaced)).foregroundStyle(Palette.secondary).textSelection(.enabled)
+                    }
+                }
+            } label: {
+                HStack(spacing:15) {
+                    Image(systemName:game.status == .won ? "checkmark":"minus")
+                        .font(.system(size:15,weight:.semibold)).foregroundStyle(game.status == .won ? Palette.sage:Palette.purple)
+                        .frame(width:37,height:37).background(game.status == .won ? Palette.sageLight:Palette.purpleLight,in:RoundedRectangle(cornerRadius:11))
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(game.puzzle.title).font(.system(size:14,weight:.semibold)).foregroundStyle(Palette.ink)
+                        Text("\(game.puzzle.length) 格 · \(game.status == .won ? "已解出":"未解出")\(game.usedHint ? " · 使用提示":"")")
+                            .font(.system(size:11)).foregroundStyle(Palette.secondary)
+                    }
+                    Spacer()
+                    Text("\(game.rows.count)/6").font(.system(size:20,weight:.semibold,design:.rounded)).monospacedDigit().foregroundStyle(Palette.ink)
+                        .padding(.trailing,12)
+                }
+            }.tint(Palette.sage)
         }
     }
 }
@@ -77,27 +201,79 @@ struct HelpView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
-            PageTitle(title:"规则与设置",subtitle:"把注意力留给等式。") { EmptyView() }
+            PageTitle(title:"规则与设置",subtitle:"熟悉规则之后，把注意力留给等式。") { Chip(text:"六次机会，无限思路") }
             HStack(alignment:.top,spacing:20) {
-                Paper { VStack(alignment:.leading,spacing:22) {
-                    Text("怎么玩").font(.system(size:20,weight:.semibold))
-                    rule("01","一个成立的等式","默认 10 格，经典模式 8 格；共有六次机会。每次提交都要满足四则运算与运算优先级。")
-                    rule("02","读懂每次颜色反馈","绿：字符与位置都对。紫：存在但位置不对。灰：不存在，或这个字符的次数已用完。重复字符先标绿，再按剩余数量标紫。")
-                    rule("03","数字与交换律","数字没有前导零，左侧不能出现单独的 0，右侧为非负整数。中间结果可以是负数或分数。开启交换律后，加法项或乘法因子仅交换顺序也算猜中。")
-                    rule("04","分享和继续","题码以 NB- 开头。同一天、相同长度的每日题在各端一致。游戏会自动保存，重新打开后可继续。")
-                    Divider();Text("键盘操作").font(.system(size:14,weight:.semibold));Text("数字、+ − * / = 输入等式；Enter 提交，Backspace 删除。也可以直接点击屏幕键盘。").font(.system(size:13)).foregroundStyle(Palette.secondary).lineSpacing(5)
-                } }.frame(maxWidth:.infinity)
-                Paper { VStack(alignment:.leading,spacing:23) {
-                    Text("偏好设置").font(.system(size:20,weight:.semibold))
-                    Toggle("接受交换律等价答案",isOn:$model.commutative).toggleStyle(.switch)
-                    Text("对新对局和新辅助记录生效，正在进行的会话保留原规则。").font(.system(size:11)).foregroundStyle(Palette.secondary)
-                    Toggle("界面过渡动画",isOn:$model.useAnimations).toggleStyle(.switch)
-                    VStack(alignment:.leading,spacing:10) { Text("提示与演示的默认策略").font(.system(size:12));Picker("策略",selection:$model.strategy) { ForEach(Strategy.allCases) { s in Text("\(s.code) · \(s.title)").tag(s).disabled(!model.available(s)) } }.labelsHidden();Text(model.strategy.detail).font(.system(size:11)).foregroundStyle(Palette.secondary) }
-                    Divider();Label("浅色界面",systemImage:"sun.max").font(.system(size:13));Text("暖白背景与柔和反馈色，独立于系统深浅色设置。").font(.system(size:11)).foregroundStyle(Palette.secondary)
-                    Divider();Text("计算与隐私").font(.system(size:14,weight:.semibold));Text("不自动训练或评测；计算最多使用两个线程。策略比较默认小样本，并可中止。除点击生成官方 Pro 链接外，日常玩法均在本地完成。").font(.system(size:12)).foregroundStyle(Palette.secondary).lineSpacing(5)
-                }.font(.system(size:13)) }.frame(width:310)
+                VStack(spacing:20) {
+                    Paper {
+                        VStack(alignment:.leading,spacing:23) {
+                            Label("怎么玩",systemImage:"book.closed").font(.system(size:19,weight:.semibold))
+                            rule("01","一个成立的等式","默认 10 格，经典模式 8 格，也可挑战 5–10 格的自定义题。共有六次机会，每次提交都要满足四则运算与运算优先级。")
+                            rule("02","读懂每次颜色反馈","绿：字符与位置都对。紫：存在但位置不对。灰：不存在，或这个字符的次数已用完。重复字符先标绿，再按剩余数量标紫。")
+                            rule("03","数字与交换律","数字没有前导零，左侧不能出现单独的 0，右侧为非负整数。中间结果可以是负数或分数。开启交换律后，加法项或乘法因子仅交换顺序也算猜中。")
+                            rule("04","分享和继续","题码以 NB- 开头。同一天、相同长度的每日题在各端一致。游戏与草稿自动保存，重新打开即可继续；完成的最近 50 局可在“我的记录”中回看。")
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    Paper {
+                        VStack(alignment:.leading,spacing:18) {
+                            Label("键盘与编辑",systemImage:"keyboard").font(.system(size:18,weight:.semibold))
+                            keyboardRow("0–9  + − * / =","输入等式，* / 对应 × ÷")
+                            keyboardRow("←  →","移动光标，也可点击格子定位")
+                            keyboardRow("Home / End","移到开头或末尾")
+                            keyboardRow("⌫ / Fn ⌫","删除光标前 / 后的字符")
+                            keyboardRow("⌘ V","粘贴并替换当前草稿")
+                            keyboardRow("Control U","清空这一行，重新输入")
+                            keyboardRow("Return","提交猜测，错误等式不扣次数")
+                            Text("粘贴会识别空格、全角数字和 × ÷ −。内容过长或包含其他字符时，会保留原草稿并提示修改。")
+                                .font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(5).padding(.top,3)
+                        }
+                    }
+                }.frame(maxWidth:.infinity)
+                VStack(spacing:20) {
+                    Paper {
+                        VStack(alignment:.leading,spacing:21) {
+                            Label("偏好设置",systemImage:"slider.horizontal.3").font(.system(size:18,weight:.semibold))
+                            Toggle("接受交换律等价答案",isOn:$model.commutative).toggleStyle(.switch)
+                            Text("对新对局和新辅助记录生效，正在进行的会话保留原规则。").font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(4)
+                            Divider()
+                            Toggle("界面过渡动画",isOn:$model.useAnimations).toggleStyle(.switch)
+                            Divider()
+                            VStack(alignment:.leading,spacing:10) {
+                                Text("提示与演示的默认策略").font(.system(size:12,weight:.medium))
+                                Picker("策略",selection:$model.strategy) { ForEach(Strategy.allCases) { s in Text("\(s.code) · \(s.title)").tag(s).disabled(!model.available(s)) } }.labelsHidden()
+                                Text(model.strategy.detail).font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(4)
+                            }
+                            Divider()
+                            Label("浅色界面",systemImage:"sun.max").font(.system(size:12,weight:.medium))
+                            Text("暖白背景与清晰反馈色，独立于系统深浅色设置。").font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(4)
+                        }.font(.system(size:13))
+                    }
+                    Paper {
+                        VStack(alignment:.leading,spacing:15) {
+                            Label("安心在本地玩",systemImage:"internaldrive").font(.system(size:15,weight:.semibold)).foregroundStyle(Palette.sage)
+                            Text("对局、草稿与统计保存在这台 Mac。日常玩法无需联网；只有点击生成官方 Pro 链接时，才会发送当前等式。").font(.system(size:12)).foregroundStyle(Palette.secondary).lineSpacing(5)
+                            Divider()
+                            Text("计算最多使用两个线程。策略比较由你手动开始，支持中止；打开学习实验页只展示已有结果。").font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(5)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                }.frame(width:310)
             }
         }.onChange(of:model.commutative) { model.saveSettings() }.onChange(of:model.useAnimations) { model.saveSettings() }.onChange(of:model.strategy) { model.saveSettings() }
     }
-    func rule(_ number: String,_ title: String,_ detail: String) -> some View { HStack(alignment:.top,spacing:16) { Text(number).font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(Palette.sage).padding(.top,3);VStack(alignment:.leading,spacing:9) { Text(title).font(.system(size:15,weight:.semibold));Text(detail).font(.system(size:13)).foregroundStyle(Palette.secondary).lineSpacing(6) } } }
+    private func rule(_ number: String,_ title: String,_ detail: String) -> some View {
+        HStack(alignment:.top,spacing:15) {
+            Text(number).font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(Palette.sage)
+                .frame(width:30,height:30).background(Palette.sageLight,in:RoundedRectangle(cornerRadius:9))
+            VStack(alignment:.leading,spacing:8) {
+                Text(title).font(.system(size:15,weight:.semibold))
+                Text(detail).font(.system(size:12)).foregroundStyle(Palette.secondary).lineSpacing(6)
+            }
+        }
+    }
+    private func keyboardRow(_ keys: String,_ detail: String) -> some View {
+        HStack(alignment:.center,spacing:14) {
+            Text(keys).font(.system(size:10,weight:.medium,design:.monospaced)).foregroundStyle(Palette.ink)
+                .frame(width:122).frame(minHeight:28).background(Palette.empty,in:RoundedRectangle(cornerRadius:6))
+            Text(detail).font(.system(size:12)).foregroundStyle(Palette.secondary).frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
 }

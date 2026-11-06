@@ -81,6 +81,8 @@ nb_fb nb_fb_encode(const uint8_t *colors, int len) {
 }
 
 int nb_fb_parse(const char *s, int len, nb_fb *out) {
+    if (!s || !out) return NB_E_ARG;
+    if (len < NB_MIN_LEN || len > NB_MAX_LEN) return NB_E_LENGTH;
     uint8_t col[NB_MAX_LEN];
     int n = 0;
     for (; *s; s++) {

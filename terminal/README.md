@@ -15,6 +15,7 @@
 make            # 生成 ./nerdle
 make check      # 自检：题库计数 + 用 E4 解 300 道 10 格题
 make ui-check   # 无窗口验证各页面布局、文字对齐、鼠标热区与色彩降级
+make input-check # 轻量检查分片按键、UTF-8、粘贴与输入缓冲，无需求解题库
 ```
 
 各平台安装编译器：Debian/Ubuntu 用 `sudo apt install build-essential`；macOS 用 `xcode-select --install`；FreeBSD 用 `gmake`。
@@ -69,9 +70,12 @@ make ui-check   # 无窗口验证各页面布局、文字对齐、鼠标热区�
 - 数字与 `+ - * / =`：输入（`x` 也代表 ×）。
 - Enter：提交。
 - Backspace：删除。
+- Ctrl+U：清空当前输入；自定义、分享码和辅助模式的等式输入也支持。
 - Tab：提示，按当前策略给出推荐。
 - P：复制当前题目的分享码（不会显示答案）。
 - Esc：回到菜单。
+
+支持直接输入或粘贴 `× ÷ −`。POSIX 终端支持 bracketed paste 时，粘贴只填写草稿，末尾换行不会自动提交；检查后按 Enter 确认。SSH 中分片到达的方向键与运算符会保留到接收完整，长输入不会因每帧按键数限制被截断。
 
 结束后：
 - N：再来一局。

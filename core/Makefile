@@ -4,7 +4,8 @@
 
 CC      ?= cc
 CFLAGS  ?= -O2
-CFLAGS  += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Iinclude
+# override：即使命令行写了 make CFLAGS=-g，也保留下面这些必需选项
+override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Iinclude
 LDLIBS  += -lm -lpthread
 
 # 项目目录在 Mac 与虚拟机之间共享，所以每个平台用自己的构建目录
@@ -42,10 +43,22 @@ $(SHARED): $(PIC)
 $(B)/test_core: tests/test_core.c $(B)/libnerdle.a
 	$(CC) $(CFLAGS) $< $(B)/libnerdle.a -o $@ $(LDLIBS)
 
+$(B)/test_input: tests/test_input.c $(B)/libnerdle.a
+	$(CC) $(CFLAGS) $< $(B)/libnerdle.a -o $@ $(LDLIBS)
+
+$(B)/test_cancel: tests/test_cancel.c $(B)/libnerdle.a
+	$(CC) $(CFLAGS) $< $(B)/libnerdle.a -o $@ $(LDLIBS)
+
+test-cancel: $(B)/test_cancel
+	$(B)/test_cancel
+
+test-input: $(B)/test_input
+	$(B)/test_input
+
 test: $(B)/test_core
 	cd $(B) && ./test_core
 
 clean:
 	rm -rf build
 
-.PHONY: all test clean
+.PHONY: all test test-input test-cancel clean

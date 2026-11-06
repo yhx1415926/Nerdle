@@ -3,18 +3,26 @@ import NerdleKit
 import AppKit
 
 enum Palette {
-    static let background = Color(hex:0xF7F7F2)
-    static let sidebar = Color(hex:0xEEF1E9)
-    static let ink = Color(hex:0x2D3B32)
-    static let secondary = Color(hex:0x6E7C72)
-    static let sage = Color(hex:0x638571)
-    static let sageLight = Color(hex:0xE4EEE4)
-    static let purple = Color(hex:0x9B83A5)
+    static let background = Color(hex:0xF5F6F2)
+    static let sidebar = Color(hex:0xEBEFE8)
+    static let ink = Color(hex:0x223C32)
+    static let secondary = Color(hex:0x64756C)
+    static let sage = Color(hex:0x39725B)
+    static let sageLight = Color(hex:0xE4EFE6)
+    static let purple = Color(hex:0x886499)
     static let purpleLight = Color(hex:0xEEE7F1)
     static let border = Color(hex:0xDCE3D9)
     static let empty = Color(hex:0xF1F3ED)
-    static let absent = Color(hex:0xD5DDD5)
-    static let amber = Color(hex:0xB9925F)
+    static let absent = Color(hex:0xDEE4DF)
+    static let amber = Color(hex:0x996628)
+    static let forest = Color(hex:0x203F34)
+}
+private struct CompactLayoutKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var compactLayout: Bool {
+        get { self[CompactLayoutKey.self] }
+        set { self[CompactLayoutKey.self] = newValue }
+    }
 }
 extension Color {
     init(hex: UInt32) { self.init(.sRGB,red:Double((hex>>16)&255)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255,opacity:1) }
@@ -25,7 +33,7 @@ extension String {
 struct Paper<Content:View>: View {
     var padding: CGFloat = 24
     @ViewBuilder var content: () -> Content
-    var body: some View { content().padding(padding).background(.white,in:RoundedRectangle(cornerRadius:20)).overlay(RoundedRectangle(cornerRadius:20).stroke(Palette.border.opacity(0.8),lineWidth:1)) }
+    var body: some View { content().padding(padding).background(.white,in:RoundedRectangle(cornerRadius:20)).overlay(RoundedRectangle(cornerRadius:20).stroke(Palette.border.opacity(0.8),lineWidth:1)).shadow(color:Palette.ink.opacity(0.025),radius:14,x:0,y:5) }
 }
 struct PrimaryStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
@@ -45,7 +53,7 @@ struct PageTitle<Actions:View>: View {
     let title: String
     let subtitle: String
     @ViewBuilder var actions: () -> Actions
-    var body: some View { HStack(alignment:.center) { VStack(alignment:.leading,spacing:8) { Text(title).font(.system(size:28,weight:.semibold));Text(subtitle).font(.system(size:13)).foregroundStyle(Palette.secondary) };Spacer(minLength:20);actions() }.padding(.bottom,22) }
+    var body: some View { HStack(alignment:.center) { VStack(alignment:.leading,spacing:9) { Text(title).font(.system(size:30,weight:.bold));Text(subtitle).font(.system(size:13)).foregroundStyle(Palette.secondary) };Spacer(minLength:20);actions() }.padding(.bottom,26) }
 }
 struct Tile: View {
     var character: String = ""
@@ -58,6 +66,8 @@ struct Tile: View {
             .foregroundStyle(color == 1 || color == 2 ? .white:Palette.ink)
             .background(fill,in:RoundedRectangle(cornerRadius:9))
             .overlay(RoundedRectangle(cornerRadius:9).stroke(selected ? Palette.sage:color == nil ? Palette.border:.clear,lineWidth:selected ? 2:1))
+            .overlay(alignment:.bottom) { if selected { Capsule().fill(Palette.sage).frame(width:12,height:3).padding(.bottom,4) } }
+            .accessibilityElement(children:.ignore)
             .accessibilityLabel("\(character.isEmpty ? "空格":character)，\(color == 2 ? "绿色，位置正确":color == 1 ? "紫色，位置不对":color == 0 ? "灰色，字符不存在":"待输入")")
     }
 }
@@ -79,9 +89,11 @@ struct EquationBoard: View {
                 let chars = Array(r < rows.count ? rows[r].equation : r == rows.count ? draft:"")
                 HStack(spacing:7) {
                     ForEach(0..<length,id:\.self) { i in
-                        let c: Int? = r < rows.count ? rows[r].colors[i] : r == rows.count ? draftColors?[safe:i] : nil
+                        let c: Int? = r < rows.count ? rows[r].colors[safe:i] : r == rows.count ? draftColors?[safe:i] : nil
                         Tile(character:i < chars.count ? String(chars[i]):"",color:c,selected:r == rows.count && i == (cursor ?? chars.count),size:size)
                             .onTapGesture { if r == rows.count { onTile?(i) } }
+                            .accessibilityAddTraits(r == rows.count && onTile != nil ? .isButton : [])
+                            .accessibilityAction { if r == rows.count { onTile?(i) } }
                     }
                 }.overlay(alignment:.leading) { Text("\(r+1)").font(.system(size:11,weight:.medium,design:.monospaced)).foregroundStyle(r == rows.count ? Palette.sage:Palette.secondary).frame(width:14).offset(x:-23) }
             }
@@ -154,8 +166,17 @@ struct KeyCapture: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor);self.monitor = nil }
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
-                guard let self,self.window?.isKeyWindow == true,!(self.window?.firstResponder is NSTextView),!event.modifierFlags.contains(.command),!event.modifierFlags.contains(.control) else { return event }
-                if event.keyCode == 51 || event.keyCode == 117 { self.handler?("delete");return nil }
+                guard let self,self.window?.isKeyWindow == true,self.window?.attachedSheet == nil,!(self.window?.firstResponder is NSTextView) else { return event }
+                if event.modifierFlags.contains(.command) {
+                    if event.charactersIgnoringModifiers?.lowercased() == "v",!event.modifierFlags.contains(.shift) { self.handler?("paste");return nil }
+                    return event
+                }
+                if event.modifierFlags.contains(.control) {
+                    if event.charactersIgnoringModifiers?.lowercased() == "u" { self.handler?("clear");return nil }
+                    return event
+                }
+                let navigation: [UInt16:String] = [51:"delete",117:"forwardDelete",123:"left",124:"right",115:"home",119:"end"]
+                if let action = navigation[event.keyCode] { self.handler?(action);return nil }
                 if event.keyCode == 36 || event.keyCode == 76 { self.handler?("enter");return nil }
                 if let text = event.characters,text.allSatisfy({ "0123456789+-*/=xX:×÷−".contains($0) }) { self.handler?(text);return nil };return event
             }

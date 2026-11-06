@@ -4,12 +4,14 @@ import NerdleKit
 
 struct SolverView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.compactLayout) private var compact
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
             PageTitle(title:"机器解题",subtitle:"看一次猜测如何把可能性，变成确定的答案。") { ModeControls() }
             HStack { Button("随机演示") { model.startDemo() }.buttonStyle(PrimaryStyle(secondary:true));if let game = model.game { Button("分析当前题目") { model.startDemo(puzzle:game.puzzle) }.buttonStyle(PrimaryStyle(secondary:true)) };Spacer();if let demo = model.demo { Chip(text:"\(demo.strategy.code) · \(demo.strategy.title)") } }.padding(.bottom,20).disabled(model.busy || model.autoplay)
             if let demo = model.demo {
-                HStack(alignment:.top,spacing:20) {
+                let layout = compact ? AnyLayout(VStackLayout(alignment:.leading,spacing:20)) : AnyLayout(HStackLayout(alignment:.top,spacing:20))
+                layout {
                     Paper {
                         VStack(alignment:.leading,spacing:22) {
                             HStack { Text("\(demo.puzzle.length) 格 · 解题过程").font(.system(size:16,weight:.semibold));Spacer();Button(model.reveal ? "隐藏目标":"显示目标") { model.reveal.toggle() }.font(.system(size:11)).buttonStyle(.plain).foregroundStyle(Palette.secondary) }
@@ -55,12 +57,14 @@ struct MoveAnalysis: View {
 }
 struct AssistantView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.compactLayout) private var compact
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
-            PageTitle(title:"解题辅助",subtitle:"输入你的猜测与颜色，保留每一条有用的线索。") { ModeControls(extended:true) }
+            PageTitle(title:"解题辅助",subtitle:"输入你的猜测与颜色，保留每一条有用的线索。") { ModeControls() }
             HStack { Button(model.assistant == nil ? "开始辅助":"新建记录") { model.startAssistant() }.buttonStyle(PrimaryStyle(secondary:true));Spacer();if let a = model.assistant { Chip(text:"\(a.length) 格 · \(a.commutative ? "交换律开启":"精确判胜")") } }.padding(.bottom,20).disabled(model.busy)
             if let assistant = model.assistant {
-                HStack(alignment:.top,spacing:20) {
+                let layout = compact ? AnyLayout(VStackLayout(alignment:.leading,spacing:20)) : AnyLayout(HStackLayout(alignment:.top,spacing:20))
+                layout {
                     Paper {
                         VStack(alignment:.leading,spacing:20) {
                             HStack { Text(assistant.solved ? "已解出这道题":"\(model.assistEditing ? "第二步 · 标记颜色":"第一步 · 输入猜测")").font(.system(size:16,weight:.semibold));Spacer();Button { model.undoFeedback() } label: { Label("撤销",systemImage:"arrow.uturn.backward") }.font(.system(size:11)).buttonStyle(.plain).disabled(model.busy || assistant.rows.isEmpty) }

@@ -62,7 +62,7 @@ void nb_unpack(nb_eq e, int len, uint8_t *syms);
 nb_fb nb_feedback(const uint8_t *guess, const uint8_t *answer, int len);
 void nb_fb_decode(nb_fb fb, int len, uint8_t *colors);
 nb_fb nb_fb_encode(const uint8_t *colors, int len);
-/* 解析颜色串：g/G/2 绿，p/P/y/Y/1 紫，b/B/x/X/0/. 黑。成功返回 0。 */
+/* 解析颜色串：g/G/2 绿，p/P/y/Y/1 紫，b/B/x/X/0/. 黑。len 必须为 5–10；失败不改写 out。 */
 int nb_fb_parse(const char *s, int len, nb_fb *out);
 void nb_fb_format(nb_fb fb, int len, char *out); /* 输出 'g' 'p' 'b'，out 至少 len+1 */
 
