@@ -63,10 +63,41 @@ cd terminal && make && ./nerdle          # 终端版（Windows 用 build.bat 或
 ./terminal/nerdle --batch book --len 10   # 重新生成开局库
 ```
 
+## macOS 应用
+
+SwiftUI 原生应用，macOS 14+，Apple 芯片。静态链接 C 内核，捆绑开局库和已训练模型，不需要 Python。
+
+```sh
+./script/build_app.sh && open dist/Nerdle.app
+```
+
+- **开始**：每日一题、随机题、按难度出题、自定义题、分享码，以及经典 8 格。
+- **猜等式**：5–10 格，实体键盘或屏幕键盘，⌘V 粘贴整条等式；交换律等价判胜，有提示和成绩分享。
+- **机器解题**：逐步或自动演示，每一步都能看到候选数变化、信息量、反馈分组图和建议表，可导出 JSON。
+- **解题辅助**：在别处玩时，把猜测和颜色填进来，给出剩余候选和下一步推荐，可撤销。
+- **策略比较**：在小样本上对比 E1–E8，可随时停止。
+- **自主学习**：Q 学习、REINFORCE、交叉熵、UCB 四种学习器从零训练（CPU 核数可选），以人类速度回放训练局并画出学习曲线；训练在后台进行，可以同时玩游戏。
+- **官网演示**：在 Chrome 里打开 nerdlegame.com，读取网页棋盘，由本地策略或学习器决定猜测并逐键点击网页键盘；屏幕顶部有停止条，也可按 ⌥⌘. 停止。
+- **我的记录**：胜率、连胜、步数分布，最近 50 局可回看或交给机器分析。
+
+详见 [macOS/README.md](macOS/README.md)。
+
+## Minecraft 模组
+
+Fabric 26.3 模组，经 Java FFM 直接调用同一个 C 内核，每日题和分享码与终端版、macOS 版互通。需要 JDK 25+，本地库目前只编译了 Apple 芯片 macOS 版。
+
+```sh
+./script/install_minecraft.sh    # 构建并装进 HMCL 的 26.3-Nerdle 实例
+```
+
+- **GUI（单人）**：按 `N` 或输入 `/nerdlegui`，键盘直接输入等式，支持提示、难度、8/10 格、分享码。
+- **方块棋盘（多人共享）**：`/nerdle board create` 在世界里搭一面 10×6 的混凝土棋盘，`/nerdle guess <等式>` 提交后方块变色，`/nerdle hint` 给出 E4 的下一猜。棋盘和记录随存档保存。
+
+详见 [minecraft/README.md](minecraft/README.md)。
+
 ## 其他功能
 
 - **出题**：每日一题（按日期生成，同一天各端同一题）、按难度随机出题、自定义题和分享码（`NB-` 开头）。
-- **在线自主学习**：四种从零学起的学习器（Q 学习、REINFORCE、交叉熵、UCB），在 macOS 应用的“自主学习”页或 `nerdle --batch learn` 里运行。
-- **官网演示**：macOS 应用在 Chrome 里打开 nerdlegame.com，读取棋盘、点击网页键盘，自动解题。
+- **在线自主学习**：除 macOS 应用外，也可以用 `nerdle --batch learn` 在终端里训练。
 
 设计细节见 [docs/设计与验证.md](docs/设计与验证.md)。
