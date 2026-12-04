@@ -1,0 +1,99 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+base {
+	archivesName = project.archives_base_name
+}
+
+loom {
+	splitEnvironmentSourceSets()
+
+	mods {
+		"nerdle" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+
+	runs {
+		configureEach {
+			vmArg "--enable-native-access=ALL-UNNAMED"
+		}
+	}
+}
+
+// 客户端游戏测试：真实客户端 + 单人世界（集成服务器），验证世界棋盘与 GUI 并截图
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "nerdle-gametest"
+		enableGameTests = false
+		enableClientGameTests = true
+		eula = false
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	testImplementation platform("org.junit:junit-bom:5.11.4")
+	testImplementation "org.junit.jupiter:junit-jupiter"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+// ---------------------------------------------------------------- C 核心
+// 先用 make 编出 libnerdle_mc（libnerdle + mc_bridge），再与 core/data 一起打进 jar。
+def nativeDir = file("native")
+def nativeLib = file("native/build/libnerdle_mc.dylib")
+def coreData = file("../core/data")
+
+def buildNative = tasks.register("buildNative", Exec) {
+	description = "编译 libnerdle_mc（C 核心 + 桥接层）"
+	workingDir nativeDir
+	commandLine "make"
+	inputs.files(fileTree("native") { include "*.c", "*.h", "Makefile" })
+	inputs.files(fileTree("../core") { include "src/*.c", "src/*.h", "include/*.h", "Makefile" })
+	outputs.file(nativeLib)
+}
+
+def testNative = tasks.register("testNative", Exec) {
+	description = "运行 mc_bridge 的 C 测试"
+	workingDir nativeDir
+	commandLine "make", "test"
+}
+
+processResources {
+	dependsOn buildNative
+	def version = project.version
+	inputs.property "version", version
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+	from(nativeLib) { into "natives/macos-aarch64" }
+	from(coreData) {
+		into "nerdle-data"
+		include "*.bin"
+	}
+}
+
+test {
+	dependsOn buildNative, testNative
+	useJUnitPlatform()
+	jvmArgs "--enable-native-access=ALL-UNNAMED"
+	systemProperty "nerdle.native", nativeLib.absolutePath
+	systemProperty "nerdle.data", coreData.absolutePath
+	testLogging { events "passed", "failed"; exceptionFormat "full" }
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.encoding = "UTF-8"
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}

@@ -1,8 +1,0 @@
-{
-  "name": "nerdle-computer-use",
-  "version": "1.0.0",
-  "description": "让 Claude 看到并操作 macOS 上的 App：截图、无障碍树、OCR、点击、输入、组合键、剪贴板；首次操作某个 App 时询问授权，⌃⌥⌘. 急停。附带本地 Nerdle 求解工具。",
-  "author": { "name": "Nerdle 课程项目" },
-  "license": "MIT",
-  "keywords": ["computer-use", "macos", "accessibility", "screenshot", "mcp", "nerdle"]
-}

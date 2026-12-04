@@ -10,8 +10,6 @@ reports/mac/
 *.pyc
 __pycache__/
 .venv/
-manim/media/
-manim/out/
 *.tmp.bin
 .DS_Store
 ._*
@@ -22,3 +20,6 @@ dist/
 reports/verification/
 
 reports/ml/
+
+# 全量开局库的状态目录
+/exhaustive*/

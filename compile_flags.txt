@@ -1,0 +1,7 @@
+-std=c11
+-D_GNU_SOURCE
+-Wall
+-Wextra
+-Icore/include
+-Icore/src
+-Iterminal

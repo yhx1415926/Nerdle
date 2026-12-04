@@ -135,7 +135,7 @@ struct GameView: View {
                     }.frame(width:compact ? nil:255).frame(maxWidth:compact ? .infinity:nil,alignment:.leading)
                 }
             } else { Paper { EmptyState(icon:"square.grid.3x3",title:"选一道题，开始推理",detail:"从每日题、随机题或自定义等式开始。") };Button("随机开始") { model.start() }.buttonStyle(PrimaryStyle()).padding(.top,20) }
-        }.background { if model.editor == nil { KeyCapture(handler:{ text in if text == "paste" { model.pasteInput() } else { model.key(text) } }).frame(width:0,height:0) } }
+        }.background { if model.editor == nil { KeyCapture(letters:model.game?.status == .playing ? [] : ["r"],handler:{ text in if text == "paste" { model.pasteInput() } else { model.key(text) } }).frame(width:0,height:0) } }
     }
     func legend(_ color: Int,_ title: String,_ detail: String) -> some View { HStack(spacing:11) { Tile(character:color == 2 ? "=" : color == 1 ? "+":"7",color:color,size:34);VStack(alignment:.leading,spacing:5) { Text(title).font(.system(size:12,weight:.semibold));Text(detail).font(.system(size:10)).foregroundStyle(Palette.secondary) } } }
 }

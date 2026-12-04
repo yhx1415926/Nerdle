@@ -6,6 +6,9 @@
 #else
 #include <pthread.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #endif
 
 typedef struct {
@@ -62,6 +65,22 @@ uint32_t nb_atomic_add(volatile uint32_t *p, uint32_t v) {
 #endif
 }
 
+void nb_atomic_store_rel(volatile uint32_t *p, uint32_t v) {
+#ifdef _WIN32
+    InterlockedExchange((volatile LONG *)p, (LONG)v);
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+
+uint32_t nb_atomic_load_acq(volatile uint32_t *p) {
+#ifdef _WIN32
+    return (uint32_t)InterlockedCompareExchange((volatile LONG *)p, 0, 0);
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
 int nb_default_threads(void) {
     int n;
 #ifdef _WIN32
@@ -71,15 +90,20 @@ int nb_default_threads(void) {
 #else
     long v = sysconf(_SC_NPROCESSORS_ONLN);
     n = v > 0 ? (int)v : 1;
+#if defined(__linux__) && defined(CPU_COUNT)
+    /* Slurm、taskset、容器只分给本进程部分 CPU：按亲和掩码计数，而不是整机 CPU 数 */
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof set, &set) == 0 && CPU_COUNT(&set) > 0) n = CPU_COUNT(&set);
+#endif
 #endif
     if (n < 1) n = 1;
-    if (n > 64) n = 64;
+    if (n > NB_MAX_THREADS) n = NB_MAX_THREADS;
     return n;
 }
 
 int nb_resolve_threads(int threads) {
     if (threads <= 0) return nb_default_threads();
-    return threads > 64 ? 64 : threads;
+    return threads > NB_MAX_THREADS ? NB_MAX_THREADS : threads;
 }
 
 void nb_parallel_for(int threads, uint32_t n, uint32_t chunk, nb_range_fn fn, void *ctx) {
@@ -98,11 +122,11 @@ void nb_parallel_for(int threads, uint32_t n, uint32_t chunk, nb_range_fn fn, vo
     job.n = n;
     job.chunk = chunk;
     job.next = 0;
-    worker_t w[64];
+    worker_t *w = (worker_t *)nb_xmalloc((size_t)t * sizeof(worker_t));
 #ifdef _WIN32
-    HANDLE h[64];
+    HANDLE *h = (HANDLE *)nb_xmalloc((size_t)t * sizeof(HANDLE));
 #else
-    pthread_t h[64];
+    pthread_t *h = (pthread_t *)nb_xmalloc((size_t)t * sizeof(pthread_t));
 #endif
     int started = 0;
     for (int i = 1; i < t; i++) {
@@ -127,4 +151,6 @@ void nb_parallel_for(int threads, uint32_t n, uint32_t chunk, nb_range_fn fn, vo
         pthread_join(h[i], NULL);
 #endif
     }
+    free(h);
+    free(w);
 }

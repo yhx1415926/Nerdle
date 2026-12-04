@@ -109,4 +109,36 @@ final class CriticalFlowTests: XCTestCase {
         XCTAssertEqual(updated.rows.count,2)
         XCTAssertEqual(updated.rows[0].colors,[0,0,2,2,0])
     }
+    /// 演示先给出这一步，建议随后在后台补上；补上的建议必须和同一局面下同步计算的结果完全一致。
+    func testDeferredDemoSuggestionsMatchSynchronousAdvice() async throws {
+        let engine = NerdleEngine()
+        for strategy in [Strategy.expected,.entropy,.minimax,.lookahead,.frequency] {
+            for commutative in [true,false] {
+                var puzzle = try await engine.custom("4*9=36");puzzle.commutative = commutative
+                let demo = try await engine.demo(puzzle:puzzle,strategy:strategy)
+                var snapshot = demo
+                while !snapshot.done { snapshot = try await engine.step(token:demo.token) }
+                let truthEngine = NerdleEngine()
+                var assist = try await truthEngine.assistant(length:6,strategy:strategy,commutative:commutative)
+                for move in snapshot.moves {
+                    let filled = try await engine.demoSuggestions(token:demo.token,move:move.id)
+                    XCTAssertEqual(filled?.map(\.equation),assist.suggestions.map(\.equation),"\(strategy) \(commutative) 第 \(move.id) 步")
+                    XCTAssertEqual(filled?.map(\.expected),assist.suggestions.map(\.expected))
+                    XCTAssertEqual(move.row.equation,assist.recommended,"\(strategy) \(commutative) 第 \(move.id) 步的选择")
+                    if move.row.colors.allSatisfy({ $0 == 2 }) || move.id == snapshot.moves.count { break }
+                    assist = try await truthEngine.feedback(token:assist.token,equation:move.row.equation,colors:move.row.colors)
+                }
+                // 第二次打开同样设置的演示：空盘面的建议已缓存，第一步就带着建议
+                let again = try await engine.demo(puzzle:puzzle,strategy:strategy)
+                let firstMove = try await engine.step(token:again.token).moves[0]
+                XCTAssertTrue(firstMove.suggestionsReady,"\(strategy) \(commutative)")
+            }
+        }
+    }
+
+    /// “全部关闭”只关 nerdlegame.com 及其子域，不误伤网址里碰巧带这几个字的页面。
+    @MainActor func testOnlyNerdlePagesAreClosed() {
+        for url in ["https://nerdlegame.com/","https://pro.nerdlegame.com/abc/6/x","https://mini.nerdlegame.com/game","HTTPS://MICRO.NERDLEGAME.COM/"] { XCTAssertTrue(ChromeBridge.isNerdlePage(url),url) }
+        for url in ["https://www.google.com/search?q=nerdlegame.com","https://evilnerdlegame.com/","https://example.com/nerdlegame.com/","chrome://newtab/",""] { XCTAssertFalse(ChromeBridge.isNerdlePage(url),url) }
+    }
 }

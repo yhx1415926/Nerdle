@@ -143,4 +143,40 @@ import NerdleKit
         XCTAssertFalse(model.busy)
         await model.engine.close(resumed.token)
     }
+
+    /// 机器解题页键盘：Return 开题与下一步，← → 查看各步，R 换新题；一局结束后 R 开新游戏。
+    func testSolverAndGameKeyboardShortcuts() async throws {
+        let model = AppModel(defaults:defaults())
+        model.length = 6
+        model.solverKey("enter");await model.operation?.value
+        let first = try XCTUnwrap(model.demo)
+        XCTAssertTrue(first.moves.isEmpty)
+        model.solverKey("enter");await model.operation?.value
+        model.solverKey("enter");await model.operation?.value
+        let stepped = try XCTUnwrap(model.demo)
+        XCTAssertEqual(stepped.token,first.token)
+        XCTAssertGreaterThanOrEqual(stepped.moves.count,1)
+        if stepped.moves.count >= 2 {
+            XCTAssertEqual(model.demoSelected,stepped.moves.count-1)
+            model.solverKey("left");XCTAssertEqual(model.demoSelected,stepped.moves.count-2)
+            model.solverKey("right");XCTAssertEqual(model.demoSelected,stepped.moves.count-1)
+        }
+        model.solverKey("right");XCTAssertEqual(model.demoSelected,stepped.moves.count-1,"不能越过最后一步")
+        model.solverKey("r");await model.operation?.value
+        XCTAssertNotEqual(model.demo?.token,first.token)
+        XCTAssertEqual(model.demo?.moves.count,0)
+        // 演示走完后 Return 开新题
+        while model.demo?.done == false { model.solverKey("enter");await model.operation?.value }
+        let finished = model.demo?.token
+        model.solverKey("enter");await model.operation?.value
+        XCTAssertNotEqual(model.demo?.token,finished)
+        // 游戏页：进行中 R 不会换题；结束后 R 开新题
+        model.play(try await model.engine.custom("1+2=3"))
+        model.key("r");XCTAssertEqual(model.game?.puzzle.answer,"1+2=3")
+        model.key("1+2=3");model.key("enter");await model.operation?.value
+        XCTAssertEqual(model.game?.status,.won)
+        model.key("r");await model.operation?.value
+        XCTAssertEqual(model.game?.status,.playing)
+        XCTAssertEqual(model.game?.rows.count,0)
+    }
 }

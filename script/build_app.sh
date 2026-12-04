@@ -38,6 +38,7 @@ cat > "$OUT/Contents/Info.plist" <<'PLIST'
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>NSHumanReadableCopyright</key><string>Nerdle local project</string>
+<key>NSAppleEventsUsageDescription</key><string>官网演示需要控制 Google Chrome：读取 nerdlegame.com 上的棋盘并按下网页键盘。</string>
 </dict></plist>
 PLIST
 ICON_WORK="$(mktemp -d "${TMPDIR:-/tmp}/nerdle-icon.XXXXXX")"

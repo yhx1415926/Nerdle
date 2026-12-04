@@ -1007,7 +1007,7 @@ static void demo_export(void) {
     nb_solver_opts o;
     data_solver_opts(D.len, D.strategy, g_set.commutative, &o);
     int steps = nb_replay_json(D.d, (nb_strategy)D.strategy, &o, D.answer, 8, path);
-    if (steps > 0) msg(COL_ACCENT, "回放已写入 %s（可用 manim/ 渲染）", path);
+    if (steps > 0) msg(COL_ACCENT, "回放已写入 %s", path);
     else msg(COL_WARN, "导出失败");
 }
 

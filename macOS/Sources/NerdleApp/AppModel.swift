@@ -4,10 +4,10 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum Destination: String, CaseIterable, Identifiable {
-    case home, game, solver, assistant, benchmark, learning, statistics, help
+    case home, game, solver, assistant, benchmark, training, web, learning, statistics, help
     var id: String { rawValue }
-    var title: String { ["home":"开始","game":"猜等式","solver":"机器解题","assistant":"解题辅助","benchmark":"策略比较","learning":"学习实验","statistics":"我的记录","help":"规则与设置"][rawValue]! }
-    var icon: String { ["home":"square.grid.2x2","game":"square.grid.3x3","solver":"sparkles","assistant":"hand.point.up.left","benchmark":"chart.bar.xaxis","learning":"brain","statistics":"chart.xyaxis.line","help":"slider.horizontal.3"][rawValue]! }
+    var title: String { ["home":"开始","game":"猜等式","solver":"机器解题","assistant":"解题辅助","benchmark":"策略比较","training":"自主学习","web":"官网演示","learning":"学习实验","statistics":"我的记录","help":"规则与设置"][rawValue]! }
+    var icon: String { ["home":"square.grid.2x2","game":"square.grid.3x3","solver":"sparkles","assistant":"hand.point.up.left","benchmark":"chart.bar.xaxis","training":"brain.head.profile","web":"globe","learning":"brain","statistics":"chart.xyaxis.line","help":"slider.horizontal.3"][rawValue]! }
 }
 struct PlayStatistics: Codable {
     var completed: [UUID] = []
@@ -48,10 +48,10 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     @Published var inputCursor = 0
     @Published var hint: String?
     @Published var assets: [Int:AssetStatus] = [:]
-    @Published var length = 10 { didSet { defaults.set(length,forKey:"length") } }
+    @Published var length = 10 { didSet { defaults.set(length,forKey:"length");prewarm() } }
     @Published var difficulty: PuzzleDifficulty = .any { didSet { defaults.set(difficulty.rawValue,forKey:"difficulty") } }
-    @Published var strategy: Strategy = .expected
-    @Published var commutative = true
+    @Published var strategy: Strategy = .expected { didSet { if strategy != oldValue { prewarm() } } }
+    @Published var commutative = true { didSet { if commutative != oldValue { prewarm() } } }
     @Published var useAnimations = true
     @Published var editor: EditorMode?
     @Published var showDifficulty = false
@@ -119,12 +119,36 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         }
     }
     func warm(lengths: [Int] = [10,8]) {
-        guard !busy,!benchmarkRunning,lengths.contains(where: { assets[$0] == nil }) else { return }
+        guard !busy,!benchmarkRunning,lengths.contains(where: { assets[$0] == nil }) else { prewarm();return }
         // Preparing assets is automatic startup work; keep any save-recovery warning visible.
         run(clearMessage:false) {
             for length in lengths where self.assets[length] == nil {
                 self.assets[length] = try await self.engine.status(length)
             }
+            self.prewarm()
+        }
+    }
+    /// 后台算好当前长度、策略、交换律下空盘面的第一手和建议；不占用 busy，界面照常可用。
+    func prewarm() {
+        let engine = engine,length = length,strategy = strategy,commutative = commutative
+        guard available(strategy,length:length) else { return }
+        Task.detached(priority:.utility) { await engine.prewarm(length:length,strategy:strategy,commutative:commutative) }
+    }
+    /// 演示的一步先显示，右侧建议在后台算好后补上。
+    private func showDemo(_ updated: DemoSnapshot) {
+        var merged = updated
+        if let old = demo,old.token == updated.token {
+            for i in merged.moves.indices where !merged.moves[i].suggestionsReady && old.moves.indices.contains(i) && old.moves[i].suggestionsReady {
+                merged.moves[i].suggestions = old.moves[i].suggestions;merged.moves[i].suggestionsReady = true
+            }
+        }
+        demo = merged;demoSelected = max(0,merged.moves.count-1)
+        guard let last = merged.moves.last,!last.suggestionsReady else { return }
+        let token = merged.token,move = last.id,engine = engine
+        Task {
+            guard let list = try? await engine.demoSuggestions(token:token,move:move) else { return }
+            guard var d = self.demo,d.token == token,d.moves.indices.contains(move-1) else { return }
+            d.moves[move-1].suggestions = list;d.moves[move-1].suggestionsReady = true;self.demo = d
         }
     }
     func available(_ strategy: Strategy, length: Int? = nil) -> Bool {
@@ -146,6 +170,8 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         } catch { self.editorError = error.localizedDescription } }
     }
     func key(_ text: String) {
+        // 一局结束后（或还没开局）：R 或 Return 直接开下一道随机题
+        if !busy,game?.status != .playing,text == "r" || text == "enter" { start();return }
         guard !busy,let game,game.status == .playing else { return }
         switch text {
         case "left": setInputCursor(inputCursor-1)
@@ -242,7 +268,7 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
     }
     func stepDemo() {
         guard let demo,!demo.done else { return }
-        run { let updated = try await self.engine.step(token:demo.token);self.demo = updated;self.demoSelected = max(0,updated.moves.count-1) }
+        run { let updated = try await self.engine.step(token:demo.token);self.showDemo(updated) }
     }
     func togglePlayback() {
         if autoplay { stopPlayback();return }
@@ -255,7 +281,7 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
                     let updated = try await engine.step(token:token)
                     // A finished step stays visible when pausing, keeping the UI in sync with the engine.
                     guard activityID == id,demo?.token == token else { return }
-                    demo = updated;demoSelected = max(0,updated.moves.count-1)
+                    showDemo(updated)
                     if updated.done { break }
                     try await Task.sleep(nanoseconds:850_000_000)
                 }
@@ -263,6 +289,22 @@ enum EditorMode: String, Identifiable { case custom, share;var id: String { rawV
         }
     }
     func stopPlayback() { playback?.cancel();autoplay = false }
+    /// 机器解题页的键盘：R 新题，Return 下一步（结束后开新题），空格 自动演示/暂停，← → 查看各步。
+    func solverKey(_ key: String) {
+        switch key {
+        case "r":
+            if autoplay { let p = playback;stopPlayback();Task { await p?.value;self.startDemo() } }
+            else if !busy { startDemo() }
+        case "enter":
+            guard !busy,!autoplay else { return }
+            if let demo,!demo.done { stepDemo() } else { startDemo() }
+        case "space":
+            if autoplay { stopPlayback() } else if !busy,demo?.done == false { togglePlayback() }
+        case "left": if demoSelected > 0 { demoSelected -= 1 }
+        case "right": if let demo,demoSelected+1 < demo.moves.count { demoSelected += 1 }
+        default: break
+        }
+    }
     func startAssistant() {
         let old = assistant?.token,length = length,strategy = strategy,commutative = commutative
         run { self.assets[length] = try await self.engine.status(length)

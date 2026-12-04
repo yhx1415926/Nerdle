@@ -24,6 +24,7 @@ step terminal-input make -C terminal -j 1 input-check
 step terminal-layout make -C terminal -j 1 ui-check
 step core-input make -C core -j 1 test-input
 step cancellation cancel_check
+step learning make -C core -j 1 test-learn
 if [[ "$(uname -s)" == Darwin && -f macOS/Package.swift ]]; then
   CACHE="$ROOT/macOS/.build/cache"
   mkdir -p "$CACHE/modules" "$CACHE/packages"

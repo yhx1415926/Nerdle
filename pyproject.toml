@@ -1,13 +1,12 @@
 [project]
 name = "nerdle-ml"
 version = "1.0.0"
-description = "Nerdle 10 格：机器学习求解（ML-1 f(H) 回归、ML-2 自对弈价值网络、ML-3 PPO、ML-4 纯神经猜测器）与 Manim 讲解"
+description = "Nerdle 10 格：机器学习求解（ML-1 f(H) 回归、ML-2 自对弈价值网络、ML-3 PPO、ML-4 纯神经猜测器）"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
 ml = ["torch>=2.2"]
-viz = ["manimgl>=1.7.2", "imageio-ffmpeg>=0.5"]
 dev = ["pytest>=8"]
 
 [build-system]

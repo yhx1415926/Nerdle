@@ -156,11 +156,14 @@ struct GameKeyboard: View {
     }
 }
 struct KeyCapture: NSViewRepresentable {
+    /// 页面要接管的字母快捷键（小写，不带修饰键），例如 ["r"]；其余字母照常交给系统。
+    var letters: Set<Character> = []
     let handler: (String)->Void
-    func makeNSView(context: Context) -> CaptureView { let v = CaptureView();v.handler = handler;return v }
-    func updateNSView(_ view: CaptureView,context: Context) { view.handler = handler }
+    func makeNSView(context: Context) -> CaptureView { let v = CaptureView();v.handler = handler;v.letters = letters;return v }
+    func updateNSView(_ view: CaptureView,context: Context) { view.handler = handler;view.letters = letters }
     final class CaptureView: NSView {
         var handler: ((String)->Void)?
+        var letters: Set<Character> = []
         var monitor: Any?
         override func viewDidMoveToWindow() {
             if let monitor { NSEvent.removeMonitor(monitor);self.monitor = nil }
@@ -178,6 +181,8 @@ struct KeyCapture: NSViewRepresentable {
                 let navigation: [UInt16:String] = [51:"delete",117:"forwardDelete",123:"left",124:"right",115:"home",119:"end"]
                 if let action = navigation[event.keyCode] { self.handler?(action);return nil }
                 if event.keyCode == 36 || event.keyCode == 76 { self.handler?("enter");return nil }
+                if event.keyCode == 49 { self.handler?("space");return nil }
+                if let c = event.charactersIgnoringModifiers?.lowercased(),c.count == 1,let ch = c.first,self.letters.contains(ch),!event.modifierFlags.contains(.option) { self.handler?(String(ch));return nil }
                 if let text = event.characters,text.allSatisfy({ "0123456789+-*/=xX:×÷−".contains($0) }) { self.handler?(text);return nil };return event
             }
         }

@@ -223,6 +223,12 @@ struct HelpView: View {
                             keyboardRow("⌘ V","粘贴并替换当前草稿")
                             keyboardRow("Control U","清空这一行，重新输入")
                             keyboardRow("Return","提交猜测，错误等式不扣次数")
+                            keyboardRow("R / Return","一局结束后，开下一道随机题")
+                            Text("机器解题").font(.system(size:12,weight:.semibold)).padding(.top,6)
+                            keyboardRow("R","换一道新题重新演示")
+                            keyboardRow("Return","走下一步；演示结束后开新题")
+                            keyboardRow("空格","自动演示 / 暂停")
+                            keyboardRow("←  →","查看上一步 / 下一步的分析")
                             Text("粘贴会识别空格、全角数字和 × ÷ −。内容过长或包含其他字符时，会保留原草稿并提示修改。")
                                 .font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(5).padding(.top,3)
                         }
@@ -252,7 +258,7 @@ struct HelpView: View {
                             Label("安心在本地玩",systemImage:"internaldrive").font(.system(size:15,weight:.semibold)).foregroundStyle(Palette.sage)
                             Text("对局、草稿与统计保存在这台 Mac。日常玩法无需联网；只有点击生成官方 Pro 链接时，才会发送当前等式。").font(.system(size:12)).foregroundStyle(Palette.secondary).lineSpacing(5)
                             Divider()
-                            Text("计算最多使用两个线程。策略比较由你手动开始，支持中止；打开学习实验页只展示已有结果。").font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(5)
+                            Text("求解计算最多使用两个线程。策略比较和自主学习都由你手动开始；自主学习占用的核数在“自主学习”页选择，默认 2 核。官网演示只在你点击开始时控制 Chrome。").font(.system(size:11)).foregroundStyle(Palette.secondary).lineSpacing(5)
                         }.frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }.frame(width:310)

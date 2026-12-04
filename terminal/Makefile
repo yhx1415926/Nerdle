@@ -6,7 +6,9 @@
 CC      ?= cc
 CFLAGS  ?= -O2
 # override：make CFLAGS=-g 时也保留必需选项
-override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -I../core/include
+# -ffp-contract=off：不让编译器把 a + b*c 融合成一条乘加指令（arm64 上 clang 默认会融合，x86 默认不会），
+# 否则 E4 曲线表在两种机器上差最低一位，全量开局库的同分取舍就会不同
+override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -I../core/include -ffp-contract=off
 LDLIBS  += -lm
 
 ifeq ($(OS),Windows_NT)
@@ -24,8 +26,20 @@ HDR  := $(wildcard *.h) ../core/include/nerdle.h ../core/src/nb_internal.h
 PLAT  := $(shell uname -s 2>/dev/null)-$(shell uname -m 2>/dev/null)
 STAMP := .built-$(PLAT)
 
-$(EXE): $(APP) $(CORE) $(HDR) $(STAMP)
-	$(CC) $(CFLAGS) $(APP) $(CORE) -o $@ $(LDLIBS)
+# macOS：全量开局库的第 2 步可用 GPU（Metal）加速
+ACCEL_OBJ :=
+ifeq ($(shell uname -s 2>/dev/null),Darwin)
+  ACCEL_OBJ := build/accel_metal-$(PLAT).o
+  override CFLAGS += -DNB_HAVE_METAL
+  LDLIBS += -framework Metal -framework Foundation
+endif
+
+$(EXE): $(APP) $(CORE) $(HDR) $(STAMP) $(ACCEL_OBJ)
+	$(CC) $(CFLAGS) $(APP) $(CORE) $(ACCEL_OBJ) -o $@ $(LDLIBS)
+
+build/accel_metal-%.o: accel_metal.m accel.h ../core/include/nerdle.h
+	@mkdir -p build
+	$(CC) -O2 -fobjc-arc -Wall -Wextra -I../core/include -DNB_HAVE_METAL -c accel_metal.m -o $@
 
 $(STAMP):
 	@rm -f .built-*

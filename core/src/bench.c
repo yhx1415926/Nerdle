@@ -1,7 +1,6 @@
 /* 基准测试与对局回放导出（JSON，供 Manim 使用）。 */
 #include "nb_internal.h"
 
-void nb_solver_set_root(nb_solver *s, uint32_t root);
 
 #define BENCH_MAX_STEPS 20
 

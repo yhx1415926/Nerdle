@@ -1,0 +1,14 @@
+{
+	"schemaVersion": 1,
+	"id": "nerdle-gametest",
+	"version": "1.0.0",
+	"name": "Nerdle Game Tests",
+	"environment": "client",
+	"entrypoints": {
+		"fabric-client-gametest": ["cn.ustc.nerdle.mc.gametest.NerdleClientGameTest"]
+	},
+	"depends": {
+		"nerdle": "*",
+		"fabric-client-gametest-api-v1": "*"
+	}
+}

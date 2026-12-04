@@ -95,12 +95,19 @@ make input-check # 轻量检查分片按键、UTF-8、粘贴与输入缓冲，�
 ./nerdle --batch selftest
 ./nerdle --batch bench   --len 10 --strategy all --sample 10000 [--json 结果.json] [--no-book] [--commutative 0]
 ./nerdle --batch book    --len 10 [--strategy expected] [--root-guesses 30000] [--probes 3000]
+./nerdle --batch book    --exhaustive --len 10 [--joint K] [--state 目录] [--threads N]   # 全量，可续跑
+./nerdle --batch book    --estimate   --len 10 [--joint K]                                # 抽样测速
 ./nerdle --batch replay  --len 10 --strategy expected --answer 12+35-7=40 --out replay.json
 ./nerdle --batch suggest --len 8 --history "48-32=16:pbbgpgpg" --top 5
 ./nerdle --batch play    --len 10 [--daily 2026-10-09 | --seed 7 | --share NB-xxxxxxxxxx]   # 行模式游戏
 ./nerdle --batch daily   --len 10
 ./nerdle --batch dict    --len 10 [--dump 全部等式.txt]
+./nerdle --batch learn   --algo all --len 8 --threads 2 --episodes 2000 [--reward win=10,step=-1,loss=-10,info=0] [--save f] [--load f] [--watch]
 ```
+
+`book --exhaustive` 不抽样：第 1 步对全部猜测、全部答案精确计算 E4，前 3000 名作探测池；第 2 步在第 1 手的每个反馈桶里遍历全部猜测（候选不超过 12 个的桶先取全量 E4 前 512 名作探测，再做残局精确解）。`--joint K` 对第 1 步前 K 名各做一遍完整第 2 步，按两步联合期望 J = 1 + Σ p_b·V₂(b) 选第 1 手。每完成一块就写入状态目录（默认 `exhaustive10/`），Ctrl-C 或断线后用同一命令续跑；参数（题库、曲线、交换律、残局阈值）不同时拒绝混用。产物为开局库和同名 `.report.json`（第 1 步前 100 名、联合排名、与旧库的差异）。10 格每趟约 2×10¹² 次反馈计算，耗时见 `../docs/全量开局库计算.md`；服务器上用 `../script/run_exhaustive.sh K`。
+
+`learn` 让 Q 学习、策略梯度、交叉熵进化、UCB 专家选择从零开始在线训练（5–8 格），每秒打印速度、胜率和平均步数，结束时显示各自最近的一局训练。`--watch` 训练继续进行，并按人类速度回放最新训练局，回车看下一局。
 
 可用的策略有：
 - `random`（E1）

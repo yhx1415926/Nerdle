@@ -2,7 +2,7 @@
  * libnerdle — Nerdle 规则、题库枚举、反馈、求解器与对局的 C11 核心。
  *
  * 终端版直接链接本库；macOS 通过 SwiftPM 模块 CNerdle（core/include/module.modulemap）引用；
- * Python（ml/、manim/）通过共享库 + ctypes 调用。三处共用同一份实现，结果逐位一致。
+ * Python（ml/）通过共享库 + ctypes 调用。三处共用同一份实现，结果逐位一致。
  *
  * 约定
  *   - 符号编码：'0'..'9' → 0..9，'+' → 10，'-' → 11，'*' → 12，'/' → 13，'=' → 14。
@@ -281,6 +281,8 @@ int nb_solver_rows(const nb_solver *s);
 int nb_solver_suggest(nb_solver *s, nb_suggestion *out, int k);
 /* 只要策略的选择（比 suggest 快：可走开局库、残局精确解）。 */
 uint32_t nb_solver_choose(nb_solver *s);
+/* 指定空盘面时 choose 返回的第一手（例如事先算好并缓存的结果），省去开局的整轮计算；开局库优先。 */
+void nb_solver_set_root(nb_solver *s, uint32_t root);
 
 /* 动作特征（ML-3 用），对候选猜测 g 在当前局面下计算。返回 NB_ACTION_FEATURES。 */
 int nb_action_features(nb_solver *s, uint32_t guess, float *out);
@@ -340,9 +342,218 @@ int nb_bench_interruptible(const nb_dict *d, nb_strategy s, const nb_solver_opts
 nb_book *nb_book_build(const nb_dict *d, nb_strategy strat, const nb_solver_opts *o, uint32_t root_guesses,
                        uint32_t probes, nb_progress_fn progress, void *ctx);
 
+/* ---- 全量开局库的计算加速器（如 GPU），由调用方提供；core 本身只用 CPU。
+ * sums：对答案集合 ids（n 个），求题库中每个猜测 g 的 out[g] = Σ_{非胜利桶} G[h]，
+ * 再加上整桶同属一个等价类（且 h ≥ 2）时的修正 h·ONE − G[h]；comm 为 0 时没有等价类、也不把同类答案计入胜利桶。
+ * G 为 2^-23 定标的整数表，至少有 n+2 项。成功返回 0；返回非 0 时该集合改用 CPU。 */
+#define NB_EXHAUSTIVE_ONE 8388608LL
+#define NB_ACCEL_REDO INT64_MIN /* sums 可把个别猜测的 out[g] 设为此值，表示请 CPU 精确计算这一个 */
+typedef struct nb_accel {
+    void *ctx;
+    uint32_t min_n, max_n; /* 只把大小在此范围内的集合交给加速器 */
+    int (*sums)(void *ctx, const uint32_t *ids, uint32_t n, const int64_t *G, int comm, int64_t *out);
+    void (*free)(void *ctx);
+    const char *name;
+} nb_accel;
+
+/* ---- 全量开局库（E4）：第 1 步全部猜测 × 全部答案；第 2 步每个桶在全部猜测上精确计算。
+ * 联合模式对第 1 步前 joint_k 名各做完整第 2 步，按 J = 1 + Σ p_b·V₂(b) 选第 1 手。
+ * 计算量约 2·n² 次反馈（10 格 n = 1,404,041），可在 state_dir 断点续跑。 */
+typedef struct {
+    uint32_t probes;       /* 第 1 步前若干名作探测池，默认 3000 */
+    uint32_t joint_k;      /* 0：只算 E4 第 1 名的第 2 步；>0：联合计算前 joint_k 名 */
+    const char *state_dir; /* 已存在的目录；NULL 不保存、不续跑 */
+    void (*log)(void *ctx, const char *msg); /* 阶段信息，可为 NULL */
+    void *log_ctx;
+    /* 分片（多个进程/作业共用同一 state_dir）：第 1 步先算 编号 % nshards == shard 的块，再补其余缺的块；
+     * 第 2 步只算 排名 % nshards == shard 的第 1 手，其余只读状态。nshards ≤ 1 不分片。 */
+    uint32_t shard, nshards;
+    nb_accel *accel; /* 可为 NULL。第 2 步的大桶交给它，其余线程照常用 CPU；结果与纯 CPU 逐位相同 */
+} nb_exhaustive_opts;
+
+typedef struct {
+    uint32_t root;   /* 第 1 手 */
+    uint32_t rank;   /* 在第 1 步 E4 排名中的位置（0 起） */
+    double e4;       /* 第 1 手的 E4 期望步数 */
+    double joint;    /* 两步联合期望步数 */
+    uint32_t buckets;
+    int chosen;      /* 是否为开局库采用的第 1 手 */
+} nb_joint_entry;
+
+typedef struct {
+    nb_suggestion *top;    /* 第 1 步排名前 ntop 名（精确统计） */
+    uint32_t ntop;
+    nb_joint_entry *joint; /* 已算完第 2 步的第 1 手，按 joint 升序 */
+    uint32_t njoint;
+    double ms_step1, ms_step2; /* 本次运行用时（续跑时不含以前的部分） */
+    uint32_t threads;
+    uint32_t missing;      /* 分片时其它分片尚未算完的第 1 手个数；> 0 时不出开局库 */
+    uint32_t accel_buckets; /* 本次运行交给加速器的桶数 */
+} nb_exhaustive_report;
+
+void nb_exhaustive_opts_default(nb_exhaustive_opts *x);
+/* 只支持 E4（o 里的曲线、交换律、残局阈值、线程数生效）。失败返回 NULL，原因写入 *err；
+ * 分片且其它分片未齐时返回 NULL、*err = NB_OK、rep->missing > 0。 */
+nb_book *nb_book_build_exhaustive(const nb_dict *d, const nb_solver_opts *o, const nb_exhaustive_opts *x,
+                                  nb_exhaustive_report *rep, nb_progress_fn progress, void *ctx, nb_cancel_fn cancel,
+                                  int *err);
+void nb_exhaustive_report_free(nb_exhaustive_report *r);
+
+typedef struct {
+    uint32_t threads;
+    uint32_t step1_guesses;     /* 抽样猜测数 */
+    double step1_wall_ms;       /* 抽样实际用时 */
+    double step1_core_ms;       /* 外推：第 1 步全量的核·毫秒 */
+    double ns_per_pair;         /* 每次反馈计算的单核纳秒数（含统计开销） */
+    uint32_t step2_buckets, step2_total_buckets;
+    uint32_t step2_accel_buckets; /* 其中交给加速器的桶数 */
+    double step2_wall_ms;
+    double step2_wall_est_ms;   /* 外推：一个第 1 手的全量第 2 步在本机（含加速器）的墙钟毫秒 */
+    double step2_core_ms;       /* 外推：一个第 1 手的全量第 2 步的核·毫秒 */
+} nb_exhaustive_estimate_result;
+
+/* 抽样测速并外推全量耗时（不写文件）。root 为第 2 步所用的第 1 手。 */
+int nb_exhaustive_estimate(const nb_dict *d, const nb_solver_opts *o, uint32_t root, uint32_t step1_guesses,
+                           uint32_t step2_buckets, nb_accel *accel, nb_exhaustive_estimate_result *out,
+                           nb_progress_fn progress, void *ctx);
+
 /* 用策略自动解一题，记录每步的建议与统计，写成 JSON（供 Manim 回放）。返回步数，失败 <0。 */
 int nb_replay_json(const nb_dict *d, nb_strategy s, const nb_solver_opts *o, uint32_t answer,
                    int top_k, const char *path);
+
+/* ---------------------------------------------------------------- 在线自主学习（learn.c）
+ *
+ * 学习器从零权重开始，自己出题、自己猜、根据奖励更新。每步的动作集合是至多 actions 个猜测
+ * （剩余候选的抽样 + 题库里随机抽的探测猜测），学习器只能在其中选择，不借助任何现成策略。
+ * 多个学习器共享一个训练池；池里的 threads 个工作线程轮流为正在运行的学习器跑小批量对局。
+ * 所有函数线程安全；统计与对局快照在学习器自己的锁下复制，不会长时间阻塞训练。 */
+
+typedef enum {
+    NB_LEARN_QLEARN = 0, /* 线性 Q 函数，ε-贪心，SARSA/TD(0) */
+    NB_LEARN_REINFORCE,  /* softmax 策略（线性或单隐层），REINFORCE + 滑动基线 */
+    NB_LEARN_CEM,        /* 交叉熵方法：线性权重种群，精英重拟合 */
+    NB_LEARN_UCB,        /* 分阶段 UCB1 多臂老虎机，在若干打分专家间选择 */
+    NB_LEARN_ALGO_COUNT
+} nb_learn_algo;
+
+/* 动作特征（每个候选猜测一行）。feature_mask 的第 i 位控制是否使用第 i 个特征。 */
+enum {
+    NB_LF_BIAS = 0,     /* 常数 1 */
+    NB_LF_ENTROPY_REL,  /* 信息量 / log2(候选数) */
+    NB_LF_ENTROPY,      /* 信息量 / 16 */
+    NB_LF_PWIN,         /* 本步猜中概率 */
+    NB_LF_CANDIDATE,    /* 是否仍是候选 */
+    NB_LF_MAXBUCKET,    /* 最大桶 / 候选数 */
+    NB_LF_REST,         /* log2(1+期望剩余)/16 */
+    NB_LF_BUCKETS,      /* 桶数 / 候选数 */
+    NB_LF_STATE_N,      /* log2(候选数)/16（局面） */
+    NB_LF_STATE_ROW,    /* 已用行数/6（局面） */
+    NB_LF_CAND_LATE,    /* 是候选 × 已用行数/6 */
+    NB_LF_CAND_SMALL,   /* 是候选 × [候选数 ≤ 4] */
+    NB_LEARN_FEATURES
+};
+#define NB_LEARN_ALL_FEATURES ((1u << NB_LEARN_FEATURES) - 1u)
+#define NB_LEARN_MAX_ACTIONS 64
+#define NB_LEARN_MAX_HIDDEN 32
+#define NB_LEARN_EXPERTS 5 /* UCB：0 最大熵，1 候选中最大熵，2 最小最大桶，3 最大猜中率，4 随机候选 */
+
+typedef struct {
+    int algo;              /* nb_learn_algo */
+    int len;               /* 5..8 */
+    int max_rows;          /* 每局行数，默认 6 */
+    int commutative;       /* 交换律等价判胜 */
+    unsigned feature_mask; /* NB_LEARN_ALL_FEATURES 等 */
+    /* 奖励 r = info·log2(n前/n后) + step（每步）；结束时 + win 或 + loss */
+    float r_win, r_step, r_loss, r_info;
+    float lr;              /* 学习率（Q / REINFORCE） */
+    float gamma;           /* 折扣 */
+    float eps_start, eps_end; /* ε-贪心（Q）或额外随机探索（其余） */
+    uint32_t eps_decay;    /* ε 线性衰减的对局数 */
+    float temperature;     /* softmax 温度（REINFORCE） */
+    int hidden;            /* REINFORCE 隐层宽度，0 = 线性 */
+    int population;        /* CEM 种群大小 */
+    int elite;             /* CEM 精英个数 */
+    float cem_sigma;       /* CEM 初始标准差 */
+    int cem_games;         /* CEM 每个个体评估局数 */
+    float ucb_c;           /* UCB 探索系数 */
+    int actions;           /* 每步动作集合大小 ≤ NB_LEARN_MAX_ACTIONS */
+    int batch;             /* 每次更新的对局数 */
+    uint64_t seed;
+} nb_learn_config;
+
+const char *nb_learn_algo_name(int algo);  /* "qlearn" 等；未知返回 NULL */
+const char *nb_learn_algo_title(int algo); /* 中文名 */
+int nb_learn_algo_from_name(const char *name);
+const char *nb_learn_feature_title(int f);
+const char *nb_learn_expert_title(int e);
+/* 各算法的默认配置。返回 NB_OK；参数非法返回 NB_E_ARG。 */
+int nb_learn_preset(int algo, int len, nb_learn_config *c);
+/* 规范化并检查配置（夹到合法范围）；无法修复时返回 NB_E_ARG。 */
+int nb_learn_validate(nb_learn_config *c);
+
+typedef struct {
+    uint64_t episodes;
+    uint64_t wins;
+    double eps_per_sec;   /* 最近一段时间的训练速度 */
+    double win_rate;      /* 最近 window 局 */
+    double avg_guesses;   /* 最近 window 局中获胜局的平均步数 */
+    double avg_return;    /* 最近 window 局的平均回报 */
+    double epsilon;       /* 当前探索率 */
+    uint32_t window;      /* 实际统计窗口大小 */
+    int running;
+    uint32_t updates;
+} nb_learn_stats;
+
+typedef struct {
+    uint64_t episode;
+    float win_rate;
+    float avg_guesses;
+    float avg_return;
+} nb_learn_point;
+
+typedef struct {
+    uint64_t episode;      /* 第几局（从 1 开始） */
+    int len, rows, won;
+    uint8_t answer[NB_MAX_LEN];
+    uint8_t guess[NB_MAX_ROWS][NB_MAX_LEN];
+    nb_fb fb[NB_MAX_ROWS];
+    uint32_t cands_before[NB_MAX_ROWS]; /* 猜之前剩余候选数 */
+    uint32_t cands_after[NB_MAX_ROWS];
+    int actions[NB_MAX_ROWS];           /* 本步动作集合大小 */
+    float prob[NB_MAX_ROWS];            /* 选中动作的概率 */
+    float reward[NB_MAX_ROWS];
+    int explored[NB_MAX_ROWS];          /* 本步是否为探索（随机） */
+    int expert[NB_MAX_ROWS];            /* UCB 选择的专家，其余为 -1 */
+    float total_return;
+} nb_learn_episode;
+
+typedef struct nb_learn_pool nb_learn_pool;
+
+nb_learn_pool *nb_learn_pool_new(int threads);
+void nb_learn_pool_free(nb_learn_pool *p); /* 停止并等待所有线程 */
+void nb_learn_pool_set_threads(nb_learn_pool *p, int threads);
+int nb_learn_pool_threads(const nb_learn_pool *p);
+/* 添加学习器，d 必须与 c->len 一致且在学习器存活期间有效。返回 id（>0），失败 <0。 */
+int nb_learn_add(nb_learn_pool *p, const nb_dict *d, const nb_learn_config *c, const char *name);
+int nb_learn_remove(nb_learn_pool *p, int id); /* 等待正在使用它的工作线程结束 */
+int nb_learn_run(nb_learn_pool *p, int id, int on);
+int nb_learn_reset(nb_learn_pool *p, int id);  /* 回到零权重并清空统计 */
+int nb_learn_config_get(nb_learn_pool *p, int id, nb_learn_config *c);
+int nb_learn_stats_get(nb_learn_pool *p, int id, nb_learn_stats *s);
+/* 下采样后的学习曲线，返回点数（≤ max）。 */
+int nb_learn_curve(nb_learn_pool *p, int id, nb_learn_point *out, int max);
+/* 最近完成的一局训练对局。尚无对局时返回 NB_E_ARG。 */
+int nb_learn_latest(nb_learn_pool *p, int id, nb_learn_episode *e);
+/* 在不训练的情况下按当前权重贪心地解一题（演示/评测）。 */
+int nb_learn_play(nb_learn_pool *p, int id, uint32_t answer, uint64_t seed, nb_learn_episode *e);
+/* 当前局面下按学习器给出下一猜（rows 行历史）。返回题库编号，失败返回 UINT32_MAX。 */
+uint32_t nb_learn_suggest(nb_learn_pool *p, int id, const uint8_t (*guess)[NB_MAX_LEN], const nb_fb *fb,
+                          int rows, uint64_t seed);
+int nb_learn_save(nb_learn_pool *p, int id, const char *path);
+/* 从文件加载为新学习器（配置与权重均来自文件）；返回 id。 */
+int nb_learn_load(nb_learn_pool *p, const nb_dict *d, const char *path, const char *name);
+/* 只读文件里的配置（用来先准备对应长度的题库）。 */
+int nb_learn_peek(const char *path, nb_learn_config *c);
 
 /* ---------------------------------------------------------------- 杂项 */
 

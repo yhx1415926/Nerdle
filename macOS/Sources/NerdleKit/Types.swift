@@ -77,6 +77,8 @@ public struct DemoMove: Codable, Identifiable, Sendable {
     public var milliseconds: Double
     public var buckets: [Bucket]
     public var suggestions: [Suggestion]
+    /// false：这一步已显示，建议还在后台计算。
+    public var suggestionsReady: Bool = true
 }
 public struct DemoSnapshot: Codable, Sendable {
     public var token: UUID

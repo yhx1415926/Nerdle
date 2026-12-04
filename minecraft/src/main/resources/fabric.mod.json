@@ -1,0 +1,21 @@
+{
+	"schemaVersion": 1,
+	"id": "nerdle",
+	"version": "${version}",
+	"name": "Nerdle",
+	"description": "在 Minecraft 里玩 10 格 Nerdle：GUI 棋盘与世界方块棋盘，规则、出题与求解器来自 C 核心 libnerdle。",
+	"authors": ["yao1415926"],
+	"license": "MIT",
+	"icon": "assets/nerdle/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["cn.ustc.nerdle.mc.NerdleMod"],
+		"client": ["cn.ustc.nerdle.mc.client.NerdleClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.0",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

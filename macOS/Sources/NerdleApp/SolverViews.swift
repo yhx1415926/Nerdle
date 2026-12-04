@@ -8,7 +8,7 @@ struct SolverView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
             PageTitle(title:"机器解题",subtitle:"看一次猜测如何把可能性，变成确定的答案。") { ModeControls() }
-            HStack { Button("随机演示") { model.startDemo() }.buttonStyle(PrimaryStyle(secondary:true));if let game = model.game { Button("分析当前题目") { model.startDemo(puzzle:game.puzzle) }.buttonStyle(PrimaryStyle(secondary:true)) };Spacer();if let demo = model.demo { Chip(text:"\(demo.strategy.code) · \(demo.strategy.title)") } }.padding(.bottom,20).disabled(model.busy || model.autoplay)
+            HStack { Button("随机演示") { model.startDemo() }.buttonStyle(PrimaryStyle(secondary:true)).help("R");if let game = model.game { Button("分析当前题目") { model.startDemo(puzzle:game.puzzle) }.buttonStyle(PrimaryStyle(secondary:true)) };Spacer();if let demo = model.demo { Chip(text:"\(demo.strategy.code) · \(demo.strategy.title)") } }.padding(.bottom,20).disabled(model.busy || model.autoplay)
             if let demo = model.demo {
                 let layout = compact ? AnyLayout(VStackLayout(alignment:.leading,spacing:20)) : AnyLayout(HStackLayout(alignment:.top,spacing:20))
                 layout {
@@ -17,9 +17,10 @@ struct SolverView: View {
                             HStack { Text("\(demo.puzzle.length) 格 · 解题过程").font(.system(size:16,weight:.semibold));Spacer();Button(model.reveal ? "隐藏目标":"显示目标") { model.reveal.toggle() }.font(.system(size:11)).buttonStyle(.plain).foregroundStyle(Palette.secondary) }
                             if model.reveal { Text(demo.puzzle.answer.equationDisplay).font(.system(size:15,weight:.medium,design:.monospaced)).foregroundStyle(Palette.secondary) }
                             EquationBoard(length:demo.puzzle.length,rows:demo.moves.map(\.row),cursor:-1,size:42)
-                            HStack { Button { model.stepDemo() } label: { Label("下一步",systemImage:"forward.frame") }.buttonStyle(PrimaryStyle()).disabled(model.busy || model.autoplay || demo.done)
-                                Button { model.togglePlayback() } label: { Label(model.autoplay ? "暂停":"自动演示",systemImage:model.autoplay ? "pause":"play") }.buttonStyle(PrimaryStyle(secondary:true)).disabled((model.busy && !model.autoplay) || demo.done)
+                            HStack { Button { model.stepDemo() } label: { Label("下一步",systemImage:"forward.frame") }.buttonStyle(PrimaryStyle()).disabled(model.busy || model.autoplay || demo.done).help("Return")
+                                Button { model.togglePlayback() } label: { Label(model.autoplay ? "暂停":"自动演示",systemImage:model.autoplay ? "pause":"play") }.buttonStyle(PrimaryStyle(secondary:true)).disabled((model.busy && !model.autoplay) || demo.done).help("空格")
                             }
+                            SolverKeyHints()
                             if demo.done { Text(demo.won ? "\(demo.moves.count) 步解出 · \(demo.puzzle.answer.equationDisplay)":"六次机会已用完 · \(demo.puzzle.answer.equationDisplay)").font(.system(size:13,weight:.medium)).foregroundStyle(demo.won ? Palette.sage:Palette.amber) }
                             if !demo.moves.isEmpty {
                                 HStack(spacing:7) { Text("查看步骤").font(.system(size:11)).foregroundStyle(Palette.secondary);ForEach(demo.moves.indices,id:\.self) { i in Button("\(i+1)") { model.demoSelected = i }.buttonStyle(.plain).font(.system(size:12,weight:.semibold)).frame(width:30,height:30).background(i == model.demoSelected ? Palette.sageLight:Palette.empty,in:RoundedRectangle(cornerRadius:8)) };Spacer();Button { model.export(demo,name:"Nerdle-replay.json") } label: { Image(systemName:"square.and.arrow.up") }.buttonStyle(.plain).help("导出这次演示的 JSON") }
@@ -31,8 +32,13 @@ struct SolverView: View {
                         else { VStack(alignment:.leading,spacing:22) { Image(systemName:"sparkles").font(.system(size:28)).foregroundStyle(Palette.sage);Text("从第一步开始").font(.system(size:20,weight:.semibold));Text(demo.strategy.detail).font(.system(size:13)).foregroundStyle(Palette.secondary);Divider();Text("每一步会显示候选数量、期望与实际信息量、反馈分布和当时的建议。点击“下一步”查看。").font(.system(size:13)).foregroundStyle(Palette.secondary).lineSpacing(6) }.frame(maxWidth:.infinity,minHeight:400,alignment:.topLeading) }
                     }.frame(minWidth:360,maxWidth:.infinity)
                 }
-            } else { Paper { EmptyState(icon:"sparkles",title:"让机器走给你看",detail:"选择策略，开始一段逐步演示。支持查看历史步骤和导出结果。") } }
-        }
+            } else { Paper { EmptyState(icon:"sparkles",title:"让机器走给你看",detail:"选择策略，开始一段逐步演示。支持查看历史步骤和导出结果。按 R 或 Return 开始。") } }
+        }.background { KeyCapture(letters:["r"]) { model.solverKey($0) }.frame(width:0,height:0) }
+    }
+}
+struct SolverKeyHints: View {
+    var body: some View {
+        Text("R 新题 · Return 下一步 · 空格 自动演示 · ← → 查看各步").font(.system(size:10)).foregroundStyle(Palette.secondary)
     }
 }
 struct MoveAnalysis: View {
@@ -50,7 +56,8 @@ struct MoveAnalysis: View {
                 Text("按大小抽样最多 60 组 · 对数高度 · 杏色为实际反馈").font(.system(size:10)).foregroundStyle(Palette.secondary)
             }
             Divider()
-            AdviceTable(suggestions:move.suggestions,recommended:move.row.equation)
+            if move.suggestionsReady { AdviceTable(suggestions:move.suggestions,recommended:move.row.equation) }
+            else { HStack(spacing:10) { ProgressView().controlSize(.small);Text("正在计算这一步的其它建议…").font(.system(size:12)).foregroundStyle(Palette.secondary) }.frame(maxWidth:.infinity,minHeight:120,alignment:.center) }
             HStack { Text("直接猜中 \(move.pWin.formatted(.percent.precision(.fractionLength(1))))");Spacer();Text("\(Int(move.milliseconds)) ms") }.font(.system(size:10)).monospacedDigit().foregroundStyle(Palette.secondary)
         }
     }

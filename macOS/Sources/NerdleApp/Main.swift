@@ -2,11 +2,18 @@ import SwiftUI
 import AppKit
 import NerdleKit
 
+/// Quit with the last window, so the app can always be opened again normally (state is saved on quit).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
 @main struct NerdleDesktopApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
+    @StateObject private var training = TrainingModel()
+    @StateObject private var web = WebDemoModel()
     var body: some Scene {
         WindowGroup("Nerdle") {
-            RootView().environmentObject(model).frame(minWidth:1100,minHeight:720).preferredColorScheme(.light)
+            RootView().environmentObject(model).environmentObject(training).environmentObject(web).frame(minWidth:1100,minHeight:720).preferredColorScheme(.light)
                 .task { NSApp.appearance = NSAppearance(named:.aqua);model.warm() }
         }.defaultSize(width:1340,height:900).windowResizability(.contentMinSize)
         .commands {
@@ -34,9 +41,9 @@ struct RootView: View {
                 }.padding(.top,15)
                 VStack(alignment:.leading,spacing:7) {
                     navigationLabel("开始探索")
-                    ForEach([Destination.home,.game,.solver,.assistant]) { navigationItem($0) }
+                    ForEach([Destination.home,.game,.solver,.assistant,.web]) { navigationItem($0) }
                     navigationLabel("数据与学习").padding(.top,18)
-                    ForEach([Destination.benchmark,.learning,.statistics]) { navigationItem($0) }
+                    ForEach([Destination.training,.benchmark,.learning,.statistics]) { navigationItem($0) }
                 }
                 Spacer()
                 navigationItem(.help)
@@ -52,6 +59,8 @@ struct RootView: View {
                         case .solver: SolverView()
                         case .assistant: AssistantView()
                         case .benchmark: BenchmarkView()
+                        case .training: TrainingView()
+                        case .web: WebDemoView()
                         case .learning: LearningView()
                         case .statistics: StatisticsView()
                         case .help: HelpView()
