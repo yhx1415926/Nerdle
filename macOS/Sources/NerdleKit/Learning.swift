@@ -72,7 +72,6 @@ public struct LearnerConfig: Codable, Equatable, Sendable {
     public static let featureCount = Int(NB_LEARN_FEATURES)
     public static func featureTitle(_ i: Int) -> String { nb_learn_feature_title(Int32(i)).map { String(cString:$0) } ?? "" }
     public static func expertTitle(_ i: Int) -> String { nb_learn_expert_title(Int32(i)).map { String(cString:$0) } ?? "" }
-    public static var allFeatures: UInt32 { (1 << UInt32(featureCount)) - 1 }
 }
 
 public struct LearnerStats: Sendable, Equatable {

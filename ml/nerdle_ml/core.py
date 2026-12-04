@@ -140,8 +140,6 @@ _sig("nb_solver_choose", U32, P)
 _sig("nb_solver_eval", GuessStats, P, U32)
 _sig("nb_action_features", C.c_int, P, U32, FP)
 _sig("nb_features", C.c_int, P, U32P, U32, C.c_int, FP)
-_sig("nb_guess_eval", GuessStats, P, U32, U32P, U32, C.c_int)
-_sig("nb_partition", U32, P, U32, U32P, U32, C.c_int, U32P)
 _sig("nb_mlp_load", P, C.c_char_p)
 _sig("nb_mlp_free", None, P)
 _sig("nb_mlp_inputs", C.c_int, P)
@@ -384,31 +382,6 @@ class Solver:
         out = np.zeros(NB_ACTION_FEATURES, dtype=np.float32)
         lib.nb_action_features(self.ptr, guess, out.ctypes.data_as(FP))
         return out
-
-
-def bucket_sizes(d: Dict, guess: int, cands: np.ndarray | None = None, commutative: bool = True) -> np.ndarray:
-    """猜测 guess 把候选集分成的各个反馈桶的大小（降序）。cands 省略时为整个题库。"""
-    if cands is None:
-        cands = np.arange(d.size, dtype=np.uint32)
-    cands = np.ascontiguousarray(cands, dtype=np.uint32)
-    hist = np.zeros(3 ** d.len, dtype=np.uint32)
-    lib.nb_partition(d.ptr, guess, cands.ctypes.data_as(U32P), len(cands), int(commutative), hist.ctypes.data_as(U32P))
-    sizes = hist[hist > 0]
-    return np.sort(sizes)[::-1]
-
-
-def guess_stats(d: Dict, guess: int, cands: np.ndarray | None = None, commutative: bool = True) -> GuessStats:
-    if cands is None:
-        cands = np.arange(d.size, dtype=np.uint32)
-    cands = np.ascontiguousarray(cands, dtype=np.uint32)
-    return lib.nb_guess_eval(d.ptr, guess, cands.ctypes.data_as(U32P), len(cands), int(commutative))
-
-
-def set_features(d: Dict, ids: np.ndarray, rows: int) -> np.ndarray:
-    out = np.zeros(NB_FEATURES, dtype=np.float32)
-    ids = np.ascontiguousarray(ids, dtype=np.uint32)
-    lib.nb_features(d.ptr, ids.ctypes.data_as(U32P), len(ids), rows, out.ctypes.data_as(FP))
-    return out
 
 
 def bench(d: Dict, cfg: Config, answers: np.ndarray) -> dict:

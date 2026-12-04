@@ -417,7 +417,7 @@ int nb_exhaustive_estimate(const nb_dict *d, const nb_solver_opts *o, uint32_t r
                            uint32_t step2_buckets, nb_accel *accel, nb_exhaustive_estimate_result *out,
                            nb_progress_fn progress, void *ctx);
 
-/* 用策略自动解一题，记录每步的建议与统计，写成 JSON（供 Manim 回放）。返回步数，失败 <0。 */
+/* 用策略自动解一题，记录每步的建议与统计，写成 JSON（终端版 --batch replay 与回放导出使用）。返回步数，失败 <0。 */
 int nb_replay_json(const nb_dict *d, nb_strategy s, const nb_solver_opts *o, uint32_t answer,
                    int top_k, const char *path);
 

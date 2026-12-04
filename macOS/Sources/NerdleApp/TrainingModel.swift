@@ -19,7 +19,6 @@ struct EpisodePlayer: Equatable {
     var finished: Bool { shownRows >= episode.rows.count }
     var rows: [FeedbackRow] { Array(episode.rows.prefix(shownRows)) }
     var draft: String { finished ? "" : String(episode.rows[shownRows].equation.prefix(typed)) }
-    var currentStep: Int? { finished ? nil : shownRows }
     @discardableResult mutating func tick() -> Pause {
         guard !finished else { return .none }
         if typed < episode.length { typed += 1; return typed == episode.length ? .row : .character }

@@ -1,4 +1,4 @@
-/* 基准测试与对局回放导出（JSON，供 Manim 使用）。 */
+/* 基准测试与对局回放导出（JSON）。 */
 #include "nb_internal.h"
 
 
